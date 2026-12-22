@@ -1,0 +1,17 @@
+[Unit]
+Description=Job Autopilot Telegram Bridge & NATS JetStream Worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/coradeli/Documentos/job-autopilot
+Environment="PATH=/home/coradeli/.local/share/mise/shims:/home/coradeli/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=/home/coradeli/Documentos/job-autopilot/src"
+EnvironmentFile=-/home/coradeli/Documentos/job-autopilot/.env
+ExecStart=/home/coradeli/.local/share/mise/installs/python/latest/bin/python3 -u -m job_autopilot.bridge.bot
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

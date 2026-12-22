@@ -1,0 +1,472 @@
+"""Testes para TelegramClient/split_message, digest e CommandRouter."""
+
+from __future__ import annotations
+
+import unittest
+from datetime import datetime
+from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
+
+from job_autopilot.agent.provider import AgentProvider, AgentReply
+from job_autopilot.bridge import (
+    CommandRouter,
+    flush_digest,
+    is_within_notify_window,
+    split_message,
+)
+from job_autopilot.config import Settings
+from job_autopilot.messaging import (
+    BUCKET_STATE,
+    InMemoryEventBus,
+    NotificationItem,
+    PendingAction,
+)
+
+SAO_PAULO = ZoneInfo("America/Sao_Paulo")
+
+
+class FakeTelegram:
+    def __init__(self, should_fail: bool = False) -> None:
+        self.should_fail = should_fail
+        self.sent: list[tuple[str | int, str, dict | None]] = []
+
+    async def send_message(
+        self,
+        chat_id: str | int,
+        text: str,
+        reply_markup: dict | None = None,
+    ) -> list[dict]:
+        if self.should_fail:
+            raise RuntimeError("Telegram indisponível")
+        self.sent.append((chat_id, text, reply_markup))
+        return [{"message_id": len(self.sent)}]
+
+
+class FakeAgent(AgentProvider):
+    def __init__(self, replies: list[AgentReply] | None = None) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+        self._replies = list(replies or [AgentReply(text="Resposta do agente", conversation_id="conv-1")])
+
+    async def ask(
+        self, prompt: str, conversation_id: str | None = None
+    ) -> AgentReply:
+        self.calls.append((prompt, conversation_id))
+        if self._replies:
+            return self._replies.pop(0)
+        return AgentReply(text="Ok", conversation_id=conversation_id)
+
+
+class TestSplitMessage(unittest.TestCase):
+    def test_split_long_message_preserves_all_text(self) -> None:
+        lines = [f"Linha {i:03d}: " + ("x" * 60) for i in range(120)]
+        original = "\n".join(lines)
+        self.assertGreater(len(original), 3800)
+
+        chunks = split_message(original, limit=3800)
+        self.assertGreater(len(chunks), 1)
+        self.assertTrue(all(len(c) <= 3800 for c in chunks))
+        self.assertEqual("".join(chunks), original)
+
+    def test_split_message_without_spaces_preserves_all_text(self) -> None:
+        original = "A" * 8000
+        chunks = split_message(original, limit=3800)
+        self.assertEqual([len(c) for c in chunks], [3800, 3800, 400])
+        self.assertEqual("".join(chunks), original)
+
+
+class TestNotifyWindow(unittest.TestCase):
+    def test_window_boundaries_sao_paulo(self) -> None:
+        t_1259 = datetime(2026, 12, 22, 12, 59, tzinfo=SAO_PAULO)
+        t_1300 = datetime(2026, 12, 22, 13, 0, tzinfo=SAO_PAULO)
+        t_2159 = datetime(2026, 12, 22, 21, 59, tzinfo=SAO_PAULO)
+        t_2200 = datetime(2026, 12, 22, 22, 0, tzinfo=SAO_PAULO)
+
+        self.assertFalse(is_within_notify_window(t_1259))
+        self.assertTrue(is_within_notify_window(t_1300))
+        self.assertTrue(is_within_notify_window(t_2159))
+        self.assertFalse(is_within_notify_window(t_2200))
+
+
+class TestFlushDigest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.bus = InMemoryEventBus()
+        await self.bus.connect()
+        await self.bus.ensure_topology()
+        self.settings = Settings(
+            telegram_bot_token="fake-token",
+            telegram_chat_id="1001",
+            telegram_notify_chat_id="-100999",
+            notify_window_start="13:00",
+            notify_window_end="22:00",
+            notify_tz="America/Sao_Paulo",
+        )
+
+    async def _seed_actions_and_notifications(self) -> None:
+        await self.bus.add_pending_action(
+            PendingAction(
+                short_id="",
+                source="github",
+                channel="gh",
+                target="backend-br/vagas#1",
+                company="Empresa A",
+                title="Dev Python",
+            )
+        )
+        await self.bus.add_pending_action(
+            PendingAction(
+                short_id="",
+                source="email",
+                channel="smtp",
+                target="rh@empresab.com",
+                company="Empresa B",
+                title="Retorno Entrevista",
+            )
+        )
+        await self.bus.enqueue_notification(
+            NotificationItem(
+                id="n1",
+                category="vaga",
+                title="Dev Python @ Empresa A",
+                body="Remoto",
+                action_short_id="A1",
+                created_at="2026-12-22T11:00:00+00:00",
+            )
+        )
+        await self.bus.enqueue_notification(
+            NotificationItem(
+                id="n2",
+                category="email",
+                title="Convite @ Empresa B",
+                body="Responder horário",
+                action_short_id="A2",
+                created_at="2026-12-22T11:05:00+00:00",
+            )
+        )
+
+    async def test_retains_notifications_outside_window(self) -> None:
+        await self._seed_actions_and_notifications()
+        tg = FakeTelegram()
+        outside = datetime(2026, 12, 22, 12, 59, tzinfo=SAO_PAULO)
+
+        res = await flush_digest(self.bus, tg, self.settings, force=False, now=outside)  # type: ignore[arg-type]
+        self.assertEqual(res["flushed"], 0)
+        self.assertEqual(res["deferred"], 2)
+        self.assertEqual(res["reason"], "quiet_hours")
+        self.assertEqual(tg.sent, [])
+        self.assertEqual(len(await self.bus.list_buffered_notifications()), 2)
+
+    async def test_flushes_inside_window_and_creates_batch_l1(self) -> None:
+        await self._seed_actions_and_notifications()
+        tg = FakeTelegram()
+        inside = datetime(2026, 12, 22, 13, 0, tzinfo=SAO_PAULO)
+
+        res = await flush_digest(self.bus, tg, self.settings, force=False, now=inside)  # type: ignore[arg-type]
+        self.assertEqual(res["flushed"], 2)
+        self.assertEqual(res["batch_id"], "L1")
+        self.assertEqual(len(tg.sent), 1)
+        chat_id, text, _ = tg.sent[0]
+        self.assertEqual(chat_id, "-100999")
+        self.assertIn("Lote L1", text)
+        self.assertIn("[A1]", text)
+        self.assertIn("[A2]", text)
+        self.assertEqual(await self.bus.list_buffered_notifications(), [])
+        self.assertIsNotNone(await self.bus.kv_get(BUCKET_STATE, "last_flush_at"))
+
+    async def test_force_flushes_outside_window(self) -> None:
+        await self._seed_actions_and_notifications()
+        tg = FakeTelegram()
+        outside = datetime(2026, 12, 22, 10, 0, tzinfo=SAO_PAULO)
+
+        res = await flush_digest(self.bus, tg, self.settings, force=True, now=outside)  # type: ignore[arg-type]
+        self.assertEqual(res["flushed"], 2)
+        self.assertEqual(res["batch_id"], "L1")
+        self.assertEqual(len(tg.sent), 1)
+
+    async def test_send_exception_publishes_to_dlq(self) -> None:
+        await self._seed_actions_and_notifications()
+        tg = FakeTelegram(should_fail=True)
+        inside = datetime(2026, 12, 22, 14, 0, tzinfo=SAO_PAULO)
+
+        res = await flush_digest(self.bus, tg, self.settings, force=False, now=inside)  # type: ignore[arg-type]
+        self.assertEqual(res["flushed"], 0)
+        self.assertTrue(res["dlq"])
+
+        dlq_items = await self.bus.list_dlq()
+        self.assertEqual(len(dlq_items), 1)
+        self.assertEqual(dlq_items[0].subject, "vagas.notify.digest")
+        self.assertIn("Telegram indisponível", dlq_items[0].last_error)
+
+
+class TestCommandRouter(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.bus = InMemoryEventBus()
+        await self.bus.connect()
+        await self.bus.ensure_topology()
+        self.settings = Settings(
+            telegram_bot_token="fake-token",
+            telegram_chat_id="1001",
+            telegram_notify_chat_id="-100999",
+            notify_window_start="13:00",
+            notify_window_end="22:00",
+            notify_tz="America/Sao_Paulo",
+        )
+        self.agent = FakeAgent()
+        self.router = CommandRouter(self.bus, self.settings, self.agent)
+
+    async def _seed_three_actions_and_batch_l1(self) -> None:
+        for idx in (1, 2, 3):
+            await self.bus.add_pending_action(
+                PendingAction(
+                    short_id="",
+                    source="github",
+                    channel="gh",
+                    target=f"org/repo#{idx}",
+                    company=f"Empresa {idx}",
+                    title=f"Vaga {idx}",
+                    score=80.0 + idx,
+                    matches=["Python"],
+                    gaps=["Go"],
+                    draft_body=f"Rascunho {idx}",
+                )
+            )
+        await self.bus.create_batch(["A1", "A2"])
+
+    async def test_unauthorized_chat_rejected_silently(self) -> None:
+        self.assertFalse(self.router.is_allowed("9999"))
+        reply, markup = await self.router.handle_message("9999", "/status")
+        self.assertEqual(reply, "")
+        self.assertIsNone(markup)
+
+        toast, cb_reply = await self.router.handle_callback("9999", "view:A1")
+        self.assertEqual(toast, "")
+        self.assertEqual(cb_reply, "")
+        self.assertEqual(self.agent.calls, [])
+
+    async def test_basic_commands_start_ajuda_status_fila_erros_reprocessar(self) -> None:
+        await self._seed_three_actions_and_batch_l1()
+        await self.bus.publish_dlq("vagas.dispatch.requested", {"action_short_id": "A1"}, "SMTP 500", 3)
+
+        start_txt, _ = await self.router.handle_message("1001", "/start")
+        ajuda_txt, _ = await self.router.handle_message("1001", "/ajuda")
+        self.assertIn("Comandos disponíveis", start_txt)
+        self.assertEqual(start_txt, ajuda_txt)
+
+        status_txt, _ = await self.router.handle_message("1001", "/status")
+        self.assertIn("Status do Job Autopilot", status_txt)
+        self.assertIn("pending_actions: 3", status_txt)
+
+        fila_txt, _ = await self.router.handle_message("1001", "/fila")
+        self.assertIn("Lote L1:", fila_txt)
+        self.assertIn("[A1]", fila_txt)
+        self.assertIn("[A3]", fila_txt)
+
+        erros_txt, _ = await self.router.handle_message("1001", "/erros")
+        self.assertIn("vagas.dispatch.requested", erros_txt)
+        self.assertIn("SMTP 500", erros_txt)
+
+        reproc_txt, _ = await self.router.handle_message("1001", "/reprocessar todos")
+        self.assertIn("1 item(ns) reprocessado(s)", reproc_txt)
+        self.assertEqual(await self.bus.list_dlq(), [])
+
+    async def test_atualizar_and_natural_phrase_drain_buffer(self) -> None:
+        refresh_cb = AsyncMock()
+        router = CommandRouter(
+            self.bus,
+            self.settings,
+            self.agent,
+            refresh_callbacks=[refresh_cb],
+        )
+        await self.bus.add_pending_action(
+            PendingAction(
+                short_id="",
+                source="github",
+                channel="gh",
+                target="org/repo#1",
+                company="Empresa X",
+                title="Dev Python",
+            )
+        )
+        await self.bus.enqueue_notification(
+            NotificationItem(
+                id="n10",
+                category="vaga",
+                title="Dev Python @ Empresa X",
+                body="Remoto",
+                action_short_id="A1",
+            )
+        )
+
+        txt1, _ = await router.handle_message("1001", "/atualizar")
+        refresh_cb.assert_awaited_once()
+        self.assertIn("Lote L1", txt1)
+        self.assertIn("[A1]", txt1)
+        self.assertEqual(await self.bus.list_buffered_notifications(), [])
+
+        await self.bus.enqueue_notification(
+            NotificationItem(
+                id="n11",
+                category="email",
+                title="E-mail recrutador",
+                body="Disponibilidade?",
+            )
+        )
+        txt2, _ = await router.handle_message("1001", "me dá atualizações")
+        self.assertIn("E-mail recrutador", txt2)
+        self.assertEqual(await self.bus.list_buffered_notifications(), [])
+
+    async def test_ver_a1_returns_details_and_inline_buttons(self) -> None:
+        await self._seed_three_actions_and_batch_l1()
+        txt, markup = await self.router.handle_message("1001", "VER A1")
+        self.assertIn("Ação A1", txt)
+        self.assertIn("Empresa 1", txt)
+        self.assertIn("Rascunho 1", txt)
+        self.assertIsNotNone(markup)
+        assert markup is not None
+        buttons = markup["inline_keyboard"][0]
+        self.assertEqual(buttons[0]["callback_data"], "approve:A1")
+        self.assertEqual(buttons[1]["callback_data"], "skip:A1")
+
+    async def test_pular_targets(self) -> None:
+        await self._seed_three_actions_and_batch_l1()
+        txt_pair, _ = await self.router.handle_message("1001", "PULAR A1 A2")
+        self.assertIn("A1, A2", txt_pair)
+        self.assertEqual((await self.bus.get_action("A1")).status, "SKIPPED")  # type: ignore[union-attr]
+        self.assertEqual((await self.bus.get_action("A2")).status, "SKIPPED")  # type: ignore[union-attr]
+        self.assertEqual((await self.bus.get_action("A3")).status, "PENDING_APPROVAL")  # type: ignore[union-attr]
+
+        # Novo setup para testar PULAR L1
+        bus2 = InMemoryEventBus()
+        await bus2.connect()
+        router2 = CommandRouter(bus2, self.settings, self.agent)
+        for idx in (1, 2, 3):
+            await bus2.add_pending_action(
+                PendingAction(
+                    short_id="",
+                    source="github",
+                    channel="gh",
+                    target=f"org/repo#{idx}",
+                    company=f"Empresa {idx}",
+                    title=f"Vaga {idx}",
+                )
+            )
+        await bus2.create_batch(["A1", "A2"])
+        await router2.handle_message("1001", "PULAR L1")
+        self.assertEqual((await bus2.get_action("A1")).status, "SKIPPED")  # type: ignore[union-attr]
+        self.assertEqual((await bus2.get_action("A2")).status, "SKIPPED")  # type: ignore[union-attr]
+        self.assertEqual((await bus2.get_action("A3")).status, "PENDING_APPROVAL")  # type: ignore[union-attr]
+
+        # PULAR TODAS limpa o restante (A3)
+        await router2.handle_message("1001", "PULAR TODAS")
+        self.assertEqual((await bus2.get_action("A3")).status, "SKIPPED")  # type: ignore[union-attr]
+
+    async def test_sim_without_dispatch_callback(self) -> None:
+        # SIM A1
+        await self._seed_three_actions_and_batch_l1()
+        txt1, _ = await self.router.handle_message("1001", "SIM A1")
+        self.assertIn("A1: aprovada", txt1)
+        self.assertEqual((await self.bus.get_action("A1")).status, "APPROVED")  # type: ignore[union-attr]
+
+        # SIM A2 A3
+        txt2, _ = await self.router.handle_message("1001", "SIM A2 A3")
+        self.assertIn("A2: aprovada", txt2)
+        self.assertIn("A3: aprovada", txt2)
+
+        dispatched = await self.bus.fetch_events(
+            "vagas.dispatch.requested", durable="test-consumer", batch=10, timeout=0.1
+        )
+        self.assertEqual(
+            [m.envelope.payload["action_short_id"] for m in dispatched],
+            ["A1", "A2", "A3"],
+        )
+
+        # Novo barramento para testar SIM L1 e SIM TODAS
+        bus2 = InMemoryEventBus()
+        await bus2.connect()
+        router2 = CommandRouter(bus2, self.settings, self.agent)
+        for idx in (1, 2, 3):
+            await bus2.add_pending_action(
+                PendingAction(
+                    short_id="",
+                    source="github",
+                    channel="gh",
+                    target=f"org/repo#{idx}",
+                    company=f"Empresa {idx}",
+                    title=f"Vaga {idx}",
+                )
+            )
+        await bus2.create_batch(["A1", "A2"])
+        await router2.handle_message("1001", "SIM L1")
+        self.assertEqual((await bus2.get_action("A1")).status, "APPROVED")  # type: ignore[union-attr]
+        self.assertEqual((await bus2.get_action("A2")).status, "APPROVED")  # type: ignore[union-attr]
+        self.assertEqual((await bus2.get_action("A3")).status, "PENDING_APPROVAL")  # type: ignore[union-attr]
+
+        await router2.handle_message("1001", "SIM TODAS")
+        self.assertEqual((await bus2.get_action("A3")).status, "APPROVED")  # type: ignore[union-attr]
+
+    async def test_sim_with_mocked_dispatch_callback(self) -> None:
+        await self._seed_three_actions_and_batch_l1()
+        dispatched_ids: list[str] = []
+
+        async def mock_dispatch(action: PendingAction) -> str:
+            dispatched_ids.append(action.short_id)
+            await self.bus.update_action_status(action.short_id, "DISPATCHED")
+            return "enviada"
+
+        router = CommandRouter(
+            self.bus,
+            self.settings,
+            self.agent,
+            dispatch_callback=mock_dispatch,
+        )
+        txt, _ = await router.handle_message("1001", "SIM L1")
+        self.assertEqual(dispatched_ids, ["A1", "A2"])
+        self.assertIn("A1: despachada (enviada)", txt)
+        self.assertIn("A2: despachada (enviada)", txt)
+        self.assertEqual((await self.bus.get_action("A1")).status, "DISPATCHED")  # type: ignore[union-attr]
+
+    async def test_handle_callback_view_approve_skip(self) -> None:
+        await self._seed_three_actions_and_batch_l1()
+
+        toast_v, msg_v = await self.router.handle_callback("1001", "view:A1")
+        self.assertIn("Detalhes A1", toast_v)
+        self.assertIn("Empresa 1", msg_v)
+
+        toast_a, msg_a = await self.router.handle_callback("1001", "approve:A1")
+        self.assertIn("A1 processada", toast_a)
+        self.assertIn("A1: aprovada", msg_a)
+        self.assertEqual((await self.bus.get_action("A1")).status, "APPROVED")  # type: ignore[union-attr]
+
+        toast_s, msg_s = await self.router.handle_callback("1001", "skip:A2")
+        self.assertIn("A2 pulada", toast_s)
+        self.assertIn("SKIPPED", msg_s)
+        self.assertEqual((await self.bus.get_action("A2")).status, "SKIPPED")  # type: ignore[union-attr]
+
+    async def test_free_chat_forwards_to_agent_and_persists_conversation_id(self) -> None:
+        agent = FakeAgent(
+            replies=[
+                AgentReply(text="Oi Leonardo!", conversation_id="conv-xyz-1"),
+                AgentReply(text="Continuando a conversa.", conversation_id="conv-xyz-1"),
+            ]
+        )
+        router = CommandRouter(self.bus, self.settings, agent)
+
+        r1, _ = await router.handle_message("1001", "Quais vagas de Python temos hoje?")
+        self.assertEqual(r1, "Oi Leonardo!")
+        self.assertEqual(
+            await self.bus.kv_get(BUCKET_STATE, "bridge_conversation_id"),
+            "conv-xyz-1",
+        )
+
+        r2, _ = await router.handle_message("1001", "E sobre a primeira delas?")
+        self.assertEqual(r2, "Continuando a conversa.")
+        self.assertEqual(
+            agent.calls,
+            [
+                ("Quais vagas de Python temos hoje?", None),
+                ("E sobre a primeira delas?", "conv-xyz-1"),
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

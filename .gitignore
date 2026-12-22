@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & Environment
+.env
+.env.local
+.env.*.local
+
+# Runtime & Data
+data/
+logs/
+*.log
+*.db
+*.db-wal
+*.db-shm
+nats_jetstream_data/
