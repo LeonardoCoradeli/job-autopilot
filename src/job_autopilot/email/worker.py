@@ -9,6 +9,7 @@ import imaplib
 import inspect
 import json
 import logging
+import re
 import signal
 import sys
 import threading
@@ -58,7 +59,13 @@ _BACKOFF_MAX_SECONDS = 60
 def message_dedup_key(message_id: str) -> str:
     """Gera chave determinística de deduplicação para Message-ID em vagas_state."""
     digest = hashlib.sha1(message_id.encode("utf-8")).hexdigest()[:16]
-    return f"seen_email:{digest}"
+    return f"seen_email.{digest}"
+
+
+def mailbox_uid_key(mailbox: str) -> str:
+    """Gera chave NATS-safe para o último UID lido por pasta IMAP."""
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (mailbox or "INBOX").strip()).strip("_") or "INBOX"
+    return f"gmail_last_uid.{slug}"
 
 
 def _format_imap_since(days: int) -> str:
@@ -141,7 +148,7 @@ class GmailWatcher:
 
     async def _get_seen_email_keys(self) -> set[str]:
         state = await self.bus.kv_list(BUCKET_STATE)
-        return {k for k in state if k.startswith("seen_email:")}
+        return {k for k in state if k.startswith("seen_email.")}
 
     async def _mark_seen(self, msg: EmailMessageSummary, kind: str) -> None:
         dedup_key = message_dedup_key(msg.message_id)
@@ -188,7 +195,7 @@ class GmailWatcher:
                 cls_res = classify_email(msg, active_vagas)
                 kind = str(getattr(cls_res, "kind", "IGNORE")).strip().upper()
                 cls_dict = _classification_to_dict(cls_res)
-                short_hash = dedup_key.split(":", 1)[1]
+                short_hash = dedup_key.rsplit(".", 1)[-1]
 
                 if kind == "IGNORE":
                     counts["IGNORE"] += 1
@@ -410,7 +417,7 @@ class GmailWatcher:
 
     async def _save_last_uids(self, max_uids: dict[str, int]) -> None:
         for mailbox, uid_val in max_uids.items():
-            key = f"gmail_last_uid:{mailbox}"
+            key = mailbox_uid_key(mailbox)
             prev_raw = await self.bus.kv_get(BUCKET_STATE, key)
             prev_val = int(prev_raw) if prev_raw and prev_raw.isdigit() else 0
             if uid_val > prev_val:
@@ -550,7 +557,7 @@ class GmailWatcher:
                             break
 
                         if got_exists:
-                            uid_key = f"gmail_last_uid:{active_mailbox}"
+                            uid_key = mailbox_uid_key(active_mailbox)
                             raw_uid = await self.bus.kv_get(BUCKET_STATE, uid_key)
                             last_uid = (
                                 int(raw_uid) if raw_uid and raw_uid.isdigit() else None

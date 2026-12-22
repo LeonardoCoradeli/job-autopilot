@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -17,6 +18,18 @@ from job_autopilot.messaging.models import EventEnvelope, utc_now_iso
 
 if TYPE_CHECKING:
     from job_autopilot.config import Settings
+
+
+_KV_INVALID_CHARS_RE = re.compile(r"[^-/_=.a-zA-Z0-9]+")
+
+
+def sanitize_kv_key(key: str) -> str:
+    """Normaliza chaves para o conjunto permitido no NATS JetStream KV ([-/_=.a-zA-Z0-9])."""
+    cleaned = _KV_INVALID_CHARS_RE.sub("_", str(key or "").strip())
+    while ".." in cleaned:
+        cleaned = cleaned.replace("..", ".")
+    cleaned = cleaned.strip(".")
+    return cleaned or "key"
 
 
 def _import_nats() -> tuple[Any, Any, Any]:
@@ -326,9 +339,10 @@ class NatsJetStreamBus(BaseEventBus):
 
     async def kv_get(self, bucket: str, key: str) -> Optional[str]:
         kv = await self._ensure_kv_bucket(bucket)
+        safe_key = sanitize_kv_key(key)
         not_found = (self._js_errors.KeyNotFoundError, self._js_errors.KeyDeletedError)
         try:
-            entry = await kv.get(key)
+            entry = await kv.get(safe_key)
         except not_found:
             return None
         if entry.value is None:
@@ -337,7 +351,7 @@ class NatsJetStreamBus(BaseEventBus):
 
     async def kv_put(self, bucket: str, key: str, value: str) -> None:
         kv = await self._ensure_kv_bucket(bucket)
-        await kv.put(key, value.encode("utf-8"))
+        await kv.put(sanitize_kv_key(key), value.encode("utf-8"))
 
     async def kv_list(self, bucket: str) -> dict[str, str]:
         kv = await self._ensure_kv_bucket(bucket)
@@ -355,8 +369,9 @@ class NatsJetStreamBus(BaseEventBus):
 
     async def kv_delete(self, bucket: str, key: str) -> None:
         kv = await self._ensure_kv_bucket(bucket)
+        safe_key = sanitize_kv_key(key)
         not_found = (self._js_errors.KeyNotFoundError, self._js_errors.KeyDeletedError)
         try:
-            await kv.delete(key)
+            await kv.delete(safe_key)
         except not_found:
             pass

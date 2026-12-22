@@ -435,6 +435,15 @@ class TestNatsJetStreamBus(unittest.IsolatedAsyncioTestCase):
         await bus.close()
         mock_nc.drain.assert_awaited_once()
 
+    def test_sanitize_kv_key(self) -> None:
+        from job_autopilot.messaging.nats_bus import sanitize_kv_key
+
+        self.assertEqual(
+            sanitize_kv_key("gmail_last_uid:[Gmail]/All Mail"),
+            "gmail_last_uid_Gmail_/All_Mail",
+        )
+        self.assertEqual(sanitize_kv_key("seen_email:abc123"), "seen_email_abc123")
+
 
 if __name__ == "__main__":
     unittest.main()
