@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from job_autopilot.config import Settings
-from job_autopilot.email.imap_idle import ImapIdleClient
+from job_autopilot.email.imap_idle import ImapIdleClient, quote_mailbox
 from job_autopilot.email.parser import (
     ClassificationResult,
     EmailMessageSummary,
@@ -450,13 +450,13 @@ class GmailWatcher:
     def _select_idle_mailbox_sync(self, mail: imaplib.IMAP4_SSL) -> str:
         """Seleciona mailbox configurado para IDLE com fallback para \\All/INBOX."""
         preferred = self.settings.gmail_idle_mailbox or "INBOX"
-        typ, _ = mail.select(preferred, readonly=True)
+        typ, _ = mail.select(quote_mailbox(preferred), readonly=True)
         if typ == "OK":
             return preferred
 
         discovered = self.imap_client.discover_mailboxes(mail).get("primary") or ["INBOX"]
         for candidate in discovered:
-            typ, _ = mail.select(candidate, readonly=True)
+            typ, _ = mail.select(quote_mailbox(candidate), readonly=True)
             if typ == "OK":
                 return candidate
         raise ConnectionError(f"Não foi possível selecionar mailbox IDLE ({preferred!r}).")
@@ -501,7 +501,7 @@ class GmailWatcher:
             messages.append(self.imap_client.fetch_message_body(mail, mailbox, uid_raw))
 
         # Re-seleciona mailbox em modo readonly para próximo ciclo IDLE.
-        mail.select(mailbox, readonly=True)
+        mail.select(quote_mailbox(mailbox), readonly=True)
         return messages, max_uid
 
     async def run_idle_loop(self, stop_event: asyncio.Event) -> None:

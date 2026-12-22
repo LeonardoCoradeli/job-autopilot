@@ -160,3 +160,12 @@ class TelegramClient:
         """Registra o menu de comandos '/' do bot no Telegram."""
         result = await self._request("setMyCommands", {"commands": commands})
         return bool(result)
+
+    async def send_chat_action(
+        self, chat_id: str | int, action: str = "typing"
+    ) -> bool:
+        """Envia indicador visual (ex.: 'typing') no chat do Telegram."""
+        result = await self._request(
+            "sendChatAction", {"chat_id": str(chat_id), "action": action}
+        )
+        return bool(result)

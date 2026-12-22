@@ -26,6 +26,17 @@ _EXISTS_RE = re.compile(rb"^\*\s+\d+\s+EXISTS\b", re.IGNORECASE)
 _FETCH_BATCH_SIZE = 80
 
 
+def quote_mailbox(mailbox: str) -> str:
+    """Envolve nomes de pasta com espaço em aspas duplas para o protocolo IMAP."""
+    name = (mailbox or "INBOX").strip()
+    if len(name) >= 2 and name.startswith('"') and name.endswith('"'):
+        return name
+    if " " in name:
+        escaped = name.replace('"', '\\"')
+        return f'"{escaped}"'
+    return name
+
+
 def _parse_date_iso(raw_date: Optional[str]) -> str:
     """Converte cabeçalho Date RFC 2822 para ISO-8601 (ou retorna texto limpo)."""
     if not raw_date:
@@ -88,7 +99,7 @@ class ImapIdleClient:
         """Abre conexão TLS e autentica no servidor IMAP."""
         if not self.user or not self.password:
             raise ValueError("Credenciais IMAP (GMAIL_USER / GMAIL_APP_PASSWORD) ausentes.")
-        mail = imaplib.IMAP4_SSL(self.host, self.port)
+        mail = imaplib.IMAP4_SSL(self.host, self.port, timeout=30)
         mail.login(self.user, self.password)
         return mail
 
@@ -162,7 +173,7 @@ class ImapIdleClient:
         min_uid: Optional[int] = None,
     ) -> list[dict[str, Any]]:
         """Busca apenas cabeçalhos via BODY.PEEK sem marcar mensagens como lidas."""
-        typ, _ = mail.select(mailbox, readonly=True)
+        typ, _ = mail.select(quote_mailbox(mailbox), readonly=True)
         if typ != "OK":
             return []
 
@@ -239,7 +250,7 @@ class ImapIdleClient:
         uid: str,
     ) -> EmailMessageSummary:
         """Baixa o corpo completo da mensagem via BODY.PEEK[] sem alterar flags."""
-        typ, _ = mail.select(mailbox, readonly=True)
+        typ, _ = mail.select(quote_mailbox(mailbox), readonly=True)
         if typ != "OK":
             raise RuntimeError(f"Falha ao selecionar mailbox {mailbox!r}: status={typ}")
 

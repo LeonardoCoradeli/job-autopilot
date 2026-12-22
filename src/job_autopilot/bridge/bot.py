@@ -151,6 +151,23 @@ async def _digest_loop(
             logger.exception("Erro no loop periódico de digest")
 
 
+async def _typing_loop(
+    tg: TelegramClient,
+    chat_id: str | int,
+    stop_event: asyncio.Event,
+) -> None:
+    while not stop_event.is_set():
+        try:
+            await tg.send_chat_action(chat_id, "typing")
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=4.0)
+            break
+        except asyncio.TimeoutError:
+            pass
+
+
 async def _handle_update(
     update: dict[str, Any],
     router: CommandRouter,
@@ -164,9 +181,32 @@ async def _handle_update(
         if chat_id is not None and text:
             if not router.is_allowed(chat_id):
                 return
-            reply_text, reply_markup = await router.handle_message(chat_id, text)
+            logger.info("Mensagem recebida de %s: %s", chat_id, text[:80])
+            lower = text.strip().lower()
+            if lower == "/email":
+                await tg.send_message(chat_id, "Verificando e-mails no Gmail...")
+            elif lower == "/atualizar" or "atualiz" in lower or "novidad" in lower:
+                await tg.send_message(chat_id, "Verificando atualizações...")
+
+            typing_stop = asyncio.Event()
+            typing_task = asyncio.create_task(_typing_loop(tg, chat_id, typing_stop))
+            try:
+                reply_text, reply_markup = await router.handle_message(chat_id, text)
+            except Exception as exc:
+                logger.exception("Erro ao processar mensagem de %s", chat_id)
+                reply_text = f"Erro ao processar comando: {exc}"
+                reply_markup = None
+            finally:
+                typing_stop.set()
+                typing_task.cancel()
+                try:
+                    await typing_task
+                except asyncio.CancelledError:
+                    pass
+
             if reply_text:
                 await tg.send_message(chat_id, reply_text, reply_markup=reply_markup)
+            logger.info("Resposta enviada para %s", chat_id)
         return
 
     cb = update.get("callback_query")

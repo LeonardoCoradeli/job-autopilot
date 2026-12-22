@@ -467,7 +467,7 @@ class TestImapIdleClient(unittest.TestCase):
             since_date="19-Dec-2026",
         )
 
-        self.assertEqual(fake_mail.select_calls, [("[Gmail]/All Mail", True)])
+        self.assertEqual(fake_mail.select_calls, [('"[Gmail]/All Mail"', True)])
         fetch_calls = [c for c in fake_mail.uid_calls if c[0] == "FETCH"]
         self.assertEqual(len(fetch_calls), 1)
         self.assertIn("BODY.PEEK[HEADER.FIELDS", fetch_calls[0][2])
