@@ -18,7 +18,7 @@ Procurar emprego na área de tecnologia costuma oscilar entre dois extremos ruin
 
 O **`job-autopilot`** resolve esse impasse com uma arquitetura **human-in-the-loop orientada a eventos**:
 
-- **Triagem e descoberta contínuas (em evolução nas Fases 2–3):** lê retornos de processos seletivos via IMAP IDLE e minera vagas compatíveis (ex.: GitHub BR), filtrando restrições inegociáveis antes de incomodar o candidato.
+- **Triagem e descoberta contínuas (Fase 2 concluída; Fase 3 em evolução):** lê retornos de processos seletivos via IMAP IDLE e minera vagas compatíveis (ex.: GitHub BR), filtrando restrições inegociáveis antes de incomodar o candidato.
 - **Controle total no bolso via Telegram:** cada oportunidade ou resposta de recrutador gera ações curtas (`A1..An`) ou lotes (`L1..Ln`). Você inspeciona (`VER A1`), aprova em lote (`SIM A1 A2` / `SIM L1`) ou descarta (`PULAR ...`) direto do celular.
 - **Honestidade factual e proteção do funil:** nenhuma vaga é gravada como candidatura ativa no `vagas.db` ou no grafo de currículo antes da sua confirmação explícita, e nenhum currículo inventa experiências não comprovadas.
 - **Resiliência sem perder mensagens:** todo estado de fila, lote, digest e falha transita por **NATS JetStream** com *Key-Value Buckets*, *retries* com *backoff* exponencial e *Dead-Letter Queue* (`VAGAS_DLQ`).
@@ -92,7 +92,8 @@ flowchart LR
 | `/status` | Exibe saúde do sistema: conexão com NATS JetStream, tamanho dos streams (`VAGAS_EVENTS`, `VAGAS_DLQ`), pendências em fila e provedor ativo. |
 | `/funil` | Consulta o resumo atualizado do funil de candidaturas (etapas e métricas recentes) sem alterar registros manualmente. |
 | `/fila` | Lista as ações pendentes (`A1..An`) e os lotes disponíveis (`L1..Ln`) aguardando decisão do usuário. |
-| `/atualizar` *(ou linguagem natural)* | Dispara análise, triagem ou consulta sob demanda via `AgentProvider` (ex.: `"/atualizar verificar retornos"` ou mensagem livre no chat privado). |
+| `/atualizar` *(ou linguagem natural)* | Dispara análise, triagem (incluindo varredura do Gmail quando configurado) e drena imediatamente as notificações em buffer via `AgentProvider` / callbacks. |
+| `/email` | Executa varredura imediata de e-mails no Gmail (`IMAP`) sob demanda, retornando resumo de processados, atualizações e lembretes (requer `GMAIL_USER` e `GMAIL_APP_PASSWORD`). |
 | `/erros` | Lista os itens encaminhados para a Dead-Letter Queue (`VAGAS_DLQ`) com motivo da falha, contagem de tentativas e ID de rastreamento. |
 | `/reprocessar` | Reenfileira mensagens da `VAGAS_DLQ` de volta para o stream principal (`VAGAS_EVENTS`) para nova tentativa de processamento. |
 | `VER A1` | Mostra os detalhes completos da ação `A1` (empresa, vaga, match/gaps, resumo de e-mail ou rascunho proposto) antes de decidir. |
@@ -145,6 +146,7 @@ Copie `.env.example` para `.env` (se ainda não existir, crie `.env` na raiz) e 
 - `TELEGRAM_BOT_TOKEN`: token do seu bot.
 - `NATS_URL`: padrão `nats://127.0.0.1:4222`.
 - `AGENT_PROVIDER`: `agy` (CLI local) ou `http` (API remota para Home Lab).
+- `GMAIL_USER` e `GMAIL_APP_PASSWORD`: credenciais IMAP para o worker `IMAP IDLE` e comando `/email` (com fallback automático para o `.env` do `ORGANIZADOR_DIR`).
 
 ### 5. Descobrir os IDs do Chat Privado e do Canal (`--discover`)
 
@@ -165,13 +167,24 @@ make test
 make lint
 ```
 
-### 7. Instalar como Serviço Permanente (`systemd --user`)
+### 7. Rodar o Worker Gmail (`IMAP IDLE`) e Instalar Serviços (`systemd --user`)
 
-Para manter o bot rodando em segundo plano no Linux mesmo após encerrar a sessão SSH/desktop:
+Para testar ou executar manualmente o worker de triagem de e-mails (`job_autopilot.email.worker`):
+
+```bash
+# Validação pontual sem persistir alterações/publicar notificações:
+make gmail-dry-run
+
+# Daemon persistente via IMAP IDLE:
+make run-gmail
+```
+
+Para manter o bot Telegram e o worker Gmail rodando em segundo plano no Linux mesmo após encerrar a sessão SSH/desktop:
 
 ```bash
 ./deploy/install_systemd.sh
 systemctl --user enable --now job-autopilot-bot.service
+systemctl --user enable --now job-autopilot-gmail.service
 loginctl enable-linger "$USER"
 ```
 
@@ -213,8 +226,9 @@ Abstrair a inteligência atrás de uma interface única (`AgentProvider`) permit
   - Streams `VAGAS_EVENTS` + `VAGAS_DLQ`, buckets KV e política de backoff + replay.
   - Bot Telegram com 2 destinos (Chat Privado + Canal 13h–22h com digest a cada 15 min), comandos de fila/lote e `AgentProvider` plugável (`agy CLI` / `HTTP API`).
   - Empacotamento com Docker Compose, Makefile e serviço `systemd --user`.
-- [ ] **Fase 2 — Gmail IMAP IDLE**
-  - Listener persistente `IMAP IDLE` para detectar respostas de recrutadores, convites de entrevista e negativas em tempo real, publicando eventos em `vagas.notify.*`.
+- [x] **Fase 2 — Gmail IMAP IDLE**
+  - Worker persistente `IMAP IDLE` (`job_autopilot.email.worker`) para detectar respostas de recrutadores, convites de entrevista e negativas em tempo real, com varredura de catch-up no startup, publicação de eventos em `vagas.notify.*` e suporte a `--once --dry-run`.
+  - Integração com o bot Telegram via `/email` e `/atualizar`, além da unit `deploy/systemd/job-autopilot-gmail.service` e targets `make run-gmail` / `make gmail-dry-run`.
 - [ ] **Fase 3 — Busca GitHub BR + Gates Determinísticos**
   - Coletor para repositórios brasileiros de vagas (`backend-br/vagas`, `frontendbr/vagas`, etc.) com aplicação automática de *gates* (localização, modelo, idioma e aderência técnica) antes da geração de ações `A1..An`.
 - [ ] **Fase 4 — Disparo Automatizado (`SMTP` / `gh`)**

@@ -8,7 +8,7 @@ import inspect
 import logging
 import signal
 import sys
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from job_autopilot.agent.provider import build_agent_provider
 from job_autopilot.bridge.digest import flush_digest
@@ -180,7 +180,28 @@ async def run_bot(settings: Settings) -> None:
 
     tg = TelegramClient(settings.telegram_bot_token)
     agent = build_agent_provider(settings)
-    router = CommandRouter(bus, settings, agent, tg=tg)
+
+    email_refresh_callback: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None
+    refresh_callbacks: list[Callable[[], Awaitable[dict[str, Any]]]] = []
+    if settings.gmail_user.strip() and settings.gmail_app_password.strip():
+        from job_autopilot.email.worker import GmailWatcher
+
+        async def _check_gmail() -> dict[str, Any]:
+            return await GmailWatcher(bus, settings).run_catchup_scan(
+                include_secondary=False
+            )
+
+        email_refresh_callback = _check_gmail
+        refresh_callbacks = [_check_gmail]
+
+    router = CommandRouter(
+        bus,
+        settings,
+        agent,
+        tg=tg,
+        refresh_callbacks=refresh_callbacks,
+        email_refresh_callback=email_refresh_callback,
+    )
 
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()

@@ -170,6 +170,7 @@ class CommandRouter:
         tg: Optional[TelegramClient] = None,
         dispatch_callback: Optional[Callable[[PendingAction], Awaitable[Any] | Any]] = None,
         refresh_callbacks: Optional[Sequence[Callable[[], Awaitable[Any] | Any]]] = None,
+        email_refresh_callback: Optional[Callable[[], Awaitable[Any] | Any]] = None,
     ) -> None:
         self.bus = bus
         self.settings = settings
@@ -177,6 +178,7 @@ class CommandRouter:
         self.tg = tg
         self.dispatch_callback = dispatch_callback
         self.refresh_callbacks = list(refresh_callbacks or [])
+        self.email_refresh_callback = email_refresh_callback
 
     def is_allowed(self, chat_id: str | int) -> bool:
         """Allowlist estrita baseada em `settings.telegram_chat_id`."""
@@ -193,6 +195,7 @@ class CommandRouter:
                 "/funil [STATUS] — Consulta o funil no vagas.db (via mem.py)",
                 "/fila — Lista ações pendentes agrupadas por lote",
                 "/atualizar — Verifica novidades agora e drena notificações (ignora silêncio)",
+                "/email — varredura imediata de e-mails no Gmail",
                 "/erros — Lista itens na Dead-Letter Queue (DLQ)",
                 "/reprocessar [id|todos] — Reprocessa mensagens da DLQ",
                 "",
@@ -303,6 +306,53 @@ class CommandRouter:
         if isinstance(result, list):
             return f"Reprocessamento DLQ ({effective_target}): {len(result)} item(ns) reprocessado(s)."
         return f"Reprocessamento DLQ ({effective_target}): {result}"
+
+    async def _handle_email(self) -> str:
+        if self.email_refresh_callback is None:
+            return (
+                "Triagem de e-mail sob demanda não configurada "
+                "(GMAIL_USER / GMAIL_APP_PASSWORD ausentes)."
+            )
+
+        try:
+            result = await _maybe_await(self.email_refresh_callback)
+        except Exception as exc:
+            return f"Erro ao executar triagem de e-mail: {exc}"
+
+        if isinstance(result, dict):
+            processed = result.get(
+                "processed",
+                result.get("processados", result.get("emails_processed", result.get("scanned", 0))),
+            )
+            updates = result.get(
+                "updates",
+                result.get(
+                    "atualizacoes",
+                    result.get(
+                        "status_updates",
+                        result.get("status_updated", result.get("db_updates", 0)),
+                    ),
+                ),
+            )
+            reminders = result.get(
+                "reminders",
+                result.get(
+                    "lembretes",
+                    result.get(
+                        "actions_created",
+                        result.get("action_required", result.get("notifications", 0)),
+                    ),
+                ),
+            )
+            return (
+                "Triagem de e-mail concluída: "
+                f"processados={processed}, atualizações={updates}, lembretes={reminders}"
+            )
+        if isinstance(result, str) and result.strip():
+            return result.strip()
+        if result is None:
+            return "Triagem de e-mail concluída."
+        return f"Triagem de e-mail concluída: {result}"
 
     async def _handle_atualizar(self) -> str:
         refresh_errors: list[str] = []
@@ -486,6 +536,8 @@ class CommandRouter:
             return (await self._handle_fila(), None)
         if lower == "/erros":
             return (await self._handle_erros(), None)
+        if lower == "/email":
+            return (await self._handle_email(), None)
         if lower == "/atualizar" or normalized in _NATURAL_REFRESH_PHRASES:
             return (await self._handle_atualizar(), None)
 

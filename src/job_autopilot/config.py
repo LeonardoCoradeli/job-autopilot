@@ -59,6 +59,12 @@ def _load_env_file(path: Path) -> dict[str, str]:
         return _parse_dotenv_stdlib(path)
 
 
+def _parse_bool(raw: Optional[str], default: bool) -> bool:
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on", "sim")
+
+
 def _parse_int(raw: Optional[str], default: int) -> int:
     if raw is None or raw.strip() == "":
         return default
@@ -90,6 +96,14 @@ class Settings:
     agent_http_api_key: str = ""
     agent_http_model: str = ""
     max_applications_per_day: int = 5
+    gmail_user: str = ""
+    gmail_app_password: str = ""
+    gmail_imap_server: str = "imap.gmail.com"
+    gmail_imap_port: int = 993
+    gmail_idle_mailbox: str = "[Gmail]/All Mail"
+    gmail_idle_refresh_minutes: int = 15
+    gmail_catchup_days: int = 3
+    gmail_sync_enabled: bool = True
 
     def __post_init__(self) -> None:
         if not self.telegram_notify_chat_id and self.telegram_chat_id:
@@ -136,6 +150,11 @@ class Settings:
         )
 
         agy_bin = get("AGY_BIN") or _default_agy_bin()
+        org_env = _load_env_file(organizador_dir / ".env")
+        gmail_user = get("GMAIL_USER") or org_env.get("GMAIL_USER", "").strip()
+        gmail_app_password = (
+            get("GMAIL_APP_PASSWORD") or org_env.get("GMAIL_APP_PASSWORD", "")
+        ).replace(" ", "").strip()
 
         return cls(
             project_dir=project_dir,
@@ -160,4 +179,12 @@ class Settings:
             agent_http_api_key=get("AGENT_HTTP_API_KEY"),
             agent_http_model=get("AGENT_HTTP_MODEL"),
             max_applications_per_day=_parse_int(get("MAX_APPLICATIONS_PER_DAY"), 5),
+            gmail_user=gmail_user,
+            gmail_app_password=gmail_app_password,
+            gmail_imap_server=get("GMAIL_IMAP_SERVER", "imap.gmail.com") or "imap.gmail.com",
+            gmail_imap_port=_parse_int(get("GMAIL_IMAP_PORT"), 993),
+            gmail_idle_mailbox=get("GMAIL_IDLE_MAILBOX", "[Gmail]/All Mail") or "[Gmail]/All Mail",
+            gmail_idle_refresh_minutes=_parse_int(get("GMAIL_IDLE_REFRESH_MINUTES"), 15),
+            gmail_catchup_days=_parse_int(get("GMAIL_CATCHUP_DAYS"), 3),
+            gmail_sync_enabled=_parse_bool(get("GMAIL_SYNC_ENABLED"), True),
         )
