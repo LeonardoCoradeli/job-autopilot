@@ -19,6 +19,17 @@ from job_autopilot.messaging import NatsJetStreamBus
 
 logger = logging.getLogger("job_autopilot.bridge.bot")
 
+BOT_COMMANDS: list[dict[str, str]] = [
+    {"command": "ajuda", "description": "Lista comandos disponíveis"},
+    {"command": "status", "description": "Status do NATS, janela e DLQ"},
+    {"command": "funil", "description": "Consulta vagas no vagas.db"},
+    {"command": "email", "description": "Varredura imediata de e-mails"},
+    {"command": "atualizar", "description": "Entrega novidades e buffer agora"},
+    {"command": "fila", "description": "Lista vagas pendentes e lotes"},
+    {"command": "erros", "description": "Lista itens na Dead-Letter Queue"},
+    {"command": "reprocessar", "description": "Reenvia itens da DLQ para a fila"},
+]
+
 
 def _build_nats_bus(settings: Settings) -> NatsJetStreamBus:
     """Instancia `NatsJetStreamBus` compatível com diferentes assinaturas de construtor."""
@@ -184,6 +195,10 @@ async def run_bot(settings: Settings) -> None:
     await bus.ensure_topology()
 
     tg = TelegramClient(settings.telegram_bot_token)
+    try:
+        await tg.set_my_commands(BOT_COMMANDS)
+    except TelegramError as exc:
+        logger.warning("Falha ao registrar menu de comandos do Telegram: %s", exc)
     agent = build_agent_provider(settings)
 
     email_refresh_callback: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None

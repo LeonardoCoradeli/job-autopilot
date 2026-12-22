@@ -155,3 +155,8 @@ class TelegramClient:
             payload["text"] = text[:200]
         result = await self._request("answerCallbackQuery", payload)
         return bool(result)
+
+    async def set_my_commands(self, commands: list[dict[str, str]]) -> bool:
+        """Registra o menu de comandos '/' do bot no Telegram."""
+        result = await self._request("setMyCommands", {"commands": commands})
+        return bool(result)
