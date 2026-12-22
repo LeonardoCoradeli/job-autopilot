@@ -28,6 +28,7 @@ from job_autopilot.email.sync_bridge import load_active_vagas, sync_vaga_status
 from job_autopilot.messaging import (
     BUCKET_STATE,
     BaseEventBus,
+    InMemoryEventBus,
     NatsJetStreamBus,
     NotificationItem,
     utc_now_iso,
@@ -661,7 +662,7 @@ async def _run_cli(args: argparse.Namespace, settings: Settings) -> int:
         )
         return 1
 
-    bus = _build_nats_bus(settings)
+    bus = InMemoryEventBus() if args.dry_run else _build_nats_bus(settings)
     await bus.connect()
     await bus.ensure_topology()
 
@@ -678,7 +679,7 @@ async def _run_cli(args: argparse.Namespace, settings: Settings) -> int:
     try:
         if args.once:
             summary = await watcher.run_catchup_scan(days=args.days, include_secondary=True)
-            print(json.dumps(summary, ensure_ascii=False))
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
             return 0
 
         await watcher.run_idle_loop(stop_event)

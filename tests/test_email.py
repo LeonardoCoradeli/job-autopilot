@@ -711,6 +711,24 @@ class TestRouterEmailCommand(unittest.IsolatedAsyncioTestCase):
         self.assertIn("não configurada", reply)
         self.assertIn("GMAIL_USER", reply)
 
+    async def test_cli_dry_run_uses_in_memory_bus_without_nats(self) -> None:
+        import argparse
+        from unittest.mock import patch
+        from job_autopilot.email import worker as worker_mod
+
+        args = argparse.Namespace(once=True, dry_run=True, days=2, log_level="INFO")
+        settings = Settings(
+            gmail_user="u@gmail.com",
+            gmail_app_password="app-password",
+            organizador_dir=Path("/tmp/nao_existe_org"),
+        )
+        with (
+            patch.object(worker_mod, "_build_nats_bus", side_effect=AssertionError("Não deve usar NatsJetStreamBus em --dry-run")),
+            patch.object(worker_mod.GmailWatcher, "run_catchup_scan", AsyncMock(return_value={"processed": 0})),
+        ):
+            rc = await worker_mod._run_cli(args, settings)
+        self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

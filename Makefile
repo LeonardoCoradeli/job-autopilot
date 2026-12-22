@@ -1,4 +1,10 @@
-.PHONY: up-nats down-nats test lint discover run-bot run-gmail gmail-dry-run
+PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
+RUFF ?= $(if $(wildcard .venv/bin/ruff),.venv/bin/ruff,ruff)
+
+.PHONY: sync up-nats down-nats test lint discover run-bot run-gmail gmail-dry-run
+
+sync:
+	uv sync --extra dev
 
 up-nats:
 	docker compose up -d
@@ -7,19 +13,19 @@ down-nats:
 	docker compose down
 
 test:
-	PYTHONPATH=src python3 -m unittest discover -s tests -v
+	PYTHONPATH=src $(PYTHON) -m unittest discover -s tests -v
 
 lint:
-	ruff check src tests
+	$(RUFF) check src tests
 
 discover:
-	PYTHONPATH=src python3 -m job_autopilot.bridge.bot --discover
+	PYTHONPATH=src $(PYTHON) -m job_autopilot.bridge.bot --discover
 
 run-bot:
-	PYTHONPATH=src python3 -m job_autopilot.bridge.bot
+	PYTHONPATH=src $(PYTHON) -m job_autopilot.bridge.bot
 
 run-gmail:
-	PYTHONPATH=src python3 -m job_autopilot.email.worker
+	PYTHONPATH=src $(PYTHON) -m job_autopilot.email.worker
 
 gmail-dry-run:
-	PYTHONPATH=src python3 -m job_autopilot.email.worker --once --dry-run
+	PYTHONPATH=src $(PYTHON) -m job_autopilot.email.worker --once --dry-run
