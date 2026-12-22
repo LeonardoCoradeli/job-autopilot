@@ -79,7 +79,12 @@ async def _run_discover(settings: Settings) -> int:
 
     seen: dict[str, str] = {}
     for upd in updates:
-        msg = upd.get("message") or upd.get("channel_post") or {}
+        msg = (
+            upd.get("message")
+            or upd.get("channel_post")
+            or upd.get("my_chat_member")
+            or {}
+        )
         chat = msg.get("chat") or {}
         cid = chat.get("id")
         if cid is not None:

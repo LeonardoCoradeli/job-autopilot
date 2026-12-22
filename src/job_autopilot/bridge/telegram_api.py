@@ -109,7 +109,12 @@ class TelegramClient:
         """Busca updates via long-polling."""
         payload: dict[str, Any] = {
             "timeout": max(0, int(timeout)),
-            "allowed_updates": ["message", "callback_query"],
+            "allowed_updates": [
+                "message",
+                "channel_post",
+                "my_chat_member",
+                "callback_query",
+            ],
         }
         if offset is not None:
             payload["offset"] = int(offset)
