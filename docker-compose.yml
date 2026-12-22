@@ -7,7 +7,7 @@ services:
       - "127.0.0.1:4222:4222"
       - "127.0.0.1:8222:8222"
     volumes:
-      - ./deploy/nats/nats-server.conf:/etc/nats/nats-server.conf:ro
+      - ./deploy/nats/nats-server.conf:/etc/nats/nats-server.conf:ro,Z
       - nats_jetstream_data:/data/jetstream
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
