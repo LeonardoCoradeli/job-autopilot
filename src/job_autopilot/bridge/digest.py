@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, time
-from typing import Any, Optional
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from job_autopilot.bridge.telegram_api import TelegramClient
@@ -28,7 +28,7 @@ def _parse_hhmm(value: str) -> time:
     return time(hour=hour, minute=minute)
 
 
-def _ensure_tz(now: Optional[datetime], tz_name: str) -> datetime:
+def _ensure_tz(now: datetime | None, tz_name: str) -> datetime:
     tz = ZoneInfo(tz_name)
     if now is None:
         return datetime.now(tz)
@@ -38,7 +38,7 @@ def _ensure_tz(now: Optional[datetime], tz_name: str) -> datetime:
 
 
 def is_within_notify_window(
-    now: Optional[datetime] = None,
+    now: datetime | None = None,
     start_hhmm: str = "13:00",
     end_hhmm: str = "22:00",
     tz_name: str = "America/Sao_Paulo",
@@ -55,7 +55,7 @@ def is_within_notify_window(
 
 
 def format_digest(
-    items: list[NotificationItem], batch_id: Optional[str] = None
+    items: list[NotificationItem], batch_id: str | None = None
 ) -> str:
     """Formata uma lista de NotificationItem agrupada por categoria em texto puro."""
     if not items:
@@ -129,8 +129,8 @@ async def flush_digest(
     settings: Settings,
     *,
     force: bool = False,
-    target_chat_id: Optional[str] = None,
-    now: Optional[datetime] = None,
+    target_chat_id: str | None = None,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Drena notificações bufferizadas e envia digest ao Telegram respeitando a janela."""
     buffered = await bus.list_buffered_notifications()
@@ -154,7 +154,7 @@ async def flush_digest(
         )
     )
 
-    batch_id: Optional[str] = None
+    batch_id: str | None = None
     if action_ids:
         batch_id = _extract_batch_id(await bus.create_batch(action_ids))
 
@@ -168,7 +168,7 @@ async def flush_digest(
         if not dest:
             raise ValueError("Chat ID de destino não configurado para envio de digest.")
         await tg.send_message(dest, text)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         await bus.publish_dlq(
             "vagas.notify.digest",
             {

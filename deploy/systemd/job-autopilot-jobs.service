@@ -1,0 +1,12 @@
+[Unit]
+Description=Job Autopilot GitHub BR Search Pipeline
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/coradeli/Documentos/job-autopilot
+Environment="PATH=/home/coradeli/.local/share/mise/shims:/home/coradeli/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="PYTHONPATH=/home/coradeli/Documentos/job-autopilot/src"
+EnvironmentFile=-/home/coradeli/Documentos/job-autopilot/.env
+ExecStart=/home/coradeli/Documentos/job-autopilot/.venv/bin/python -u -m job_autopilot.jobs.pipeline --once

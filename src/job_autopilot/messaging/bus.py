@@ -10,7 +10,8 @@ import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Optional, Protocol, runtime_checkable
+from types import TracebackType
+from typing import Any, Protocol, Self, runtime_checkable
 
 from job_autopilot.messaging.models import (
     EventEnvelope,
@@ -79,7 +80,7 @@ class EventBusProtocol(Protocol):
     async def close(self) -> None: ...
     async def ensure_topology(self) -> None: ...
     async def publish(
-        self, subject: str, payload: dict[str, Any], dedup_key: Optional[str] = None
+        self, subject: str, payload: dict[str, Any], dedup_key: str | None = None
     ) -> str: ...
     async def publish_dlq(
         self,
@@ -93,7 +94,7 @@ class EventBusProtocol(Protocol):
     ) -> list[QueueMessage]: ...
     async def list_dlq(self, limit: int = 50) -> list[EventEnvelope]: ...
     async def replay_dlq(self, target: str = "todos") -> int: ...
-    async def kv_get(self, bucket: str, key: str) -> Optional[str]: ...
+    async def kv_get(self, bucket: str, key: str) -> str | None: ...
     async def kv_put(self, bucket: str, key: str, value: str) -> None: ...
     async def kv_list(self, bucket: str) -> dict[str, str]: ...
     async def kv_delete(self, bucket: str, key: str) -> None: ...
@@ -102,12 +103,17 @@ class EventBusProtocol(Protocol):
 class BaseEventBus(ABC):
     """Classe base abstrata com operações de alto nível compartilhadas via KV."""
 
-    async def __aenter__(self) -> BaseEventBus:
+    async def __aenter__(self) -> Self:
         await self.connect()
         await self.ensure_topology()
         return self
 
-    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
         await self.close()
 
     @abstractmethod
@@ -124,7 +130,7 @@ class BaseEventBus(ABC):
 
     @abstractmethod
     async def publish(
-        self, subject: str, payload: dict[str, Any], dedup_key: Optional[str] = None
+        self, subject: str, payload: dict[str, Any], dedup_key: str | None = None
     ) -> str:
         """Publica evento no stream principal e retorna event_id."""
 
@@ -153,7 +159,7 @@ class BaseEventBus(ABC):
         """Reprocessa itens da DLQ ('todos', 'all', event_id/prefixo ou índice '1'/'E1')."""
 
     @abstractmethod
-    async def kv_get(self, bucket: str, key: str) -> Optional[str]:
+    async def kv_get(self, bucket: str, key: str) -> str | None:
         """Obtém valor bruto (UTF-8) de uma chave no bucket KV."""
 
     @abstractmethod
@@ -199,7 +205,7 @@ class BaseEventBus(ABC):
         await self.kv_put(BUCKET_ACTIONS, action.short_id, action.to_json())
         return action
 
-    async def get_action(self, short_id: str) -> Optional[PendingAction]:
+    async def get_action(self, short_id: str) -> PendingAction | None:
         """Recupera ação pelo short_id (ex: 'A1')."""
         raw = await self.kv_get(BUCKET_ACTIONS, short_id)
         if raw is None:
@@ -209,7 +215,7 @@ class BaseEventBus(ABC):
     async def list_actions(
         self,
         statuses: Sequence[str] = ("PENDING_APPROVAL", "REMINDER_ONLY"),
-        batch_id: Optional[str] = None,
+        batch_id: str | None = None,
     ) -> list[PendingAction]:
         """Lista ações filtradas por status e/ou batch_id."""
         status_filter = set(statuses) if statuses else None
@@ -313,6 +319,19 @@ class BaseEventBus(ABC):
         dlq_items = await self.list_dlq(limit=1000)
         state = await self.kv_list(BUCKET_STATE)
 
+        seen_emails_count = 0
+        gmail_last_uids: dict[str, str] = {}
+        for key, value in state.items():
+            if key.startswith(("seen_email.", "seen_email:")):
+                seen_emails_count += 1
+            elif key.startswith("gmail_last_uid."):
+                gmail_last_uids[key.removeprefix("gmail_last_uid.")] = value
+            elif key.startswith("gmail_last_uid:"):
+                gmail_last_uids[key.removeprefix("gmail_last_uid:")] = value
+
+        last_flush_at = state.get("last_flush_at")
+        telegram_update_offset = state.get("telegram_update_offset")
+
         return {
             "actions_total": len(actions),
             "actions_by_status": by_status,
@@ -321,7 +340,10 @@ class BaseEventBus(ABC):
             "batches_total": len(batches),
             "buffered_notifications": len(buffered),
             "dlq_count": len(dlq_items),
-            "state": state,
+            "seen_emails_count": seen_emails_count,
+            "gmail_last_uids": gmail_last_uids,
+            "last_flush_at": last_flush_at,
+            "telegram_update_offset": telegram_update_offset,
         }
 
 
@@ -391,9 +413,7 @@ def _match_dlq_target(target: str, index_1based: int, env: EventEnvelope) -> boo
         return True
     if lower.startswith("e") and lower[1:].isdigit() and int(lower[1:]) == index_1based:
         return True
-    if env.event_id == norm or env.event_id.startswith(norm):
-        return True
-    return False
+    return bool(env.event_id == norm or env.event_id.startswith(norm))
 
 
 class InMemoryEventBus(BaseEventBus):
@@ -405,7 +425,7 @@ class InMemoryEventBus(BaseEventBus):
         self._dedup_index: dict[str, str] = {}
         self._dlq: list[EventEnvelope] = []
         self._kv: dict[str, dict[str, str]] = {bucket: {} for bucket in ALL_BUCKETS}
-        self._wakeup: Optional[asyncio.Event] = None
+        self._wakeup: asyncio.Event | None = None
 
     def _notify_new_event(self) -> None:
         if self._wakeup is not None:
@@ -424,7 +444,7 @@ class InMemoryEventBus(BaseEventBus):
             self._kv.setdefault(bucket, {})
 
     async def publish(
-        self, subject: str, payload: dict[str, Any], dedup_key: Optional[str] = None
+        self, subject: str, payload: dict[str, Any], dedup_key: str | None = None
     ) -> str:
         if dedup_key is not None and dedup_key in self._dedup_index:
             return self._dedup_index[dedup_key]
@@ -480,9 +500,9 @@ class InMemoryEventBus(BaseEventBus):
             collected.append(InMemoryQueueMessage(self, record, durable))
         return collected
 
-    def _next_delay_for_subject(self, subject: str, durable: str) -> Optional[float]:
+    def _next_delay_for_subject(self, subject: str, durable: str) -> float | None:
         now = time.monotonic()
-        earliest: Optional[float] = None
+        earliest: float | None = None
         for record in self._records:
             if not _subject_matches(subject, record.envelope.subject):
                 continue
@@ -546,7 +566,7 @@ class InMemoryEventBus(BaseEventBus):
         self._dlq = remaining
         return replayed
 
-    async def kv_get(self, bucket: str, key: str) -> Optional[str]:
+    async def kv_get(self, bucket: str, key: str) -> str | None:
         return self._kv.get(bucket, {}).get(key)
 
     async def kv_put(self, bucket: str, key: str, value: str) -> None:

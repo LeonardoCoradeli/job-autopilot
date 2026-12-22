@@ -14,8 +14,8 @@ import signal
 import sys
 import threading
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from job_autopilot.config import Settings
 from job_autopilot.email.imap_idle import ImapIdleClient, quote_mailbox
@@ -69,7 +69,7 @@ def mailbox_uid_key(mailbox: str) -> str:
 
 
 def _format_imap_since(days: int) -> str:
-    dt = datetime.now(timezone.utc) - timedelta(days=max(1, int(days)))
+    dt = datetime.now(UTC) - timedelta(days=max(1, int(days)))
     return f"{dt.day:02d}-{_IMAP_MONTHS[dt.month - 1]}-{dt.year}"
 
 
@@ -133,7 +133,7 @@ class GmailWatcher:
         self,
         bus: BaseEventBus,
         settings: Settings,
-        imap_client: Optional[ImapIdleClient] = None,
+        imap_client: ImapIdleClient | None = None,
         dry_run: bool = False,
     ) -> None:
         self.bus = bus
@@ -168,7 +168,7 @@ class GmailWatcher:
     async def process_messages(
         self,
         messages: list[EmailMessageSummary],
-        active_vagas: Optional[list[dict[str, Any]]] = None,
+        active_vagas: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Deduplica, classifica e despacha eventos/notificações/sincronização por mensagem."""
         if active_vagas is None:
@@ -425,7 +425,7 @@ class GmailWatcher:
 
     async def run_catchup_scan(
         self,
-        days: Optional[int] = None,
+        days: int | None = None,
         include_secondary: bool = True,
         *,
         include_primary: bool = True,
@@ -472,11 +472,11 @@ class GmailWatcher:
         self,
         mail: imaplib.IMAP4_SSL,
         mailbox: str,
-        last_uid: Optional[int],
+        last_uid: int | None,
         since_date: str,
         seen_keys: set[str],
         tracked_companies: tuple[str, ...] = (),
-    ) -> tuple[list[EmailMessageSummary], Optional[int]]:
+    ) -> tuple[list[EmailMessageSummary], int | None]:
         """Busca mensagens novas acima de last_uid após push EXISTS."""
         headers = self.imap_client.fetch_headers_since(
             mail,
@@ -526,7 +526,7 @@ class GmailWatcher:
 
         try:
             while not stop_event.is_set():
-                mail: Optional[imaplib.IMAP4_SSL] = None
+                mail: imaplib.IMAP4_SSL | None = None
                 try:
                     logger.info("Executando catch-up scan inicial do Gmail...")
                     await self.run_catchup_scan(include_secondary=True)
@@ -619,7 +619,7 @@ class GmailWatcher:
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=backoff)
                     break
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
                 backoff = min(_BACKOFF_MAX_SECONDS, backoff * 2)
         finally:
@@ -695,7 +695,7 @@ async def _run_cli(args: argparse.Namespace, settings: Settings) -> int:
         await bus.close()
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Ponto de entrada CLI do worker Gmail."""
     parser = build_arg_parser()
     args = parser.parse_args(argv)

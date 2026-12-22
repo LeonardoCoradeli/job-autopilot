@@ -18,7 +18,7 @@ Procurar emprego na área de tecnologia costuma oscilar entre dois extremos ruin
 
 O **`job-autopilot`** resolve esse impasse com uma arquitetura **human-in-the-loop orientada a eventos**:
 
-- **Triagem e descoberta contínuas (Fase 2 concluída; Fase 3 em evolução):** lê retornos de processos seletivos via IMAP IDLE e minera vagas compatíveis (ex.: GitHub BR), filtrando restrições inegociáveis antes de incomodar o candidato.
+- **Triagem e descoberta contínuas (Fases 2 e 3 concluídas):** lê retornos de processos seletivos via IMAP IDLE e minera vagas compatíveis no GitHub BR, filtrando restrições inegociáveis e preparando currículo/rascunhos antes de incomodar o candidato.
 - **Controle total no bolso via Telegram:** cada oportunidade ou resposta de recrutador gera ações curtas (`A1..An`) ou lotes (`L1..Ln`). Você inspeciona (`VER A1`), aprova em lote (`SIM A1 A2` / `SIM L1`) ou descarta (`PULAR ...`) direto do celular.
 - **Honestidade factual e proteção do funil:** nenhuma vaga é gravada como candidatura ativa no `vagas.db` ou no grafo de currículo antes da sua confirmação explícita, e nenhum currículo inventa experiências não comprovadas.
 - **Resiliência sem perder mensagens:** todo estado de fila, lote, digest e falha transita por **NATS JetStream** com *Key-Value Buckets*, *retries* com *backoff* exponencial e *Dead-Letter Queue* (`VAGAS_DLQ`).
@@ -60,7 +60,7 @@ flowchart LR
     end
 
     IMAP -->|vagas.notify.email| STREAM
-    GH -->|vagas.notify.opportunity| STREAM
+    GH -->|vagas.job.discovered / vagas.notify.vaga| STREAM
     STREAM -->|ack/nak + backoff| BOT
     STREAM -->|max_deliver -> dlq.*| DLQ
     BOT <--> KV
@@ -93,10 +93,11 @@ flowchart LR
 | `/funil` | Consulta o resumo atualizado do funil de candidaturas (etapas e métricas recentes) sem alterar registros manualmente. |
 | `/fila` | Lista as ações pendentes (`A1..An`) e os lotes disponíveis (`L1..Ln`) aguardando decisão do usuário. |
 | `/atualizar` *(ou linguagem natural)* | Dispara análise, triagem (incluindo varredura do Gmail quando configurado) e drena imediatamente as notificações em buffer via `AgentProvider` / callbacks. |
+| `/buscar` *(opcional: queries)* | Executa busca imediata nos repositórios GitHub BR (`backend-br/vagas`, `frontendbr/vagas`, `react-brasil/vagas`, `dotnetdevbr/vagas`), aplica gates determinísticos + match e enfileira oportunidades compatíveis (`A1..An`). |
 | `/email` | Executa varredura imediata de e-mails no Gmail (`IMAP`) sob demanda, retornando resumo de processados, atualizações e lembretes (requer `GMAIL_USER` e `GMAIL_APP_PASSWORD`). |
 | `/erros` | Lista os itens encaminhados para a Dead-Letter Queue (`VAGAS_DLQ`) com motivo da falha, contagem de tentativas e ID de rastreamento. |
 | `/reprocessar` | Reenfileira mensagens da `VAGAS_DLQ` de volta para o stream principal (`VAGAS_EVENTS`) para nova tentativa de processamento. |
-| `VER A1` | Mostra os detalhes completos da ação `A1` (empresa, vaga, match/gaps, resumo de e-mail ou rascunho proposto) antes de decidir. |
+| `/detalhes <A1>` *(ou `VER A1`)* | Mostra os detalhes completos da ação `A1`: empresa, vaga, score/matches/gaps, alertas, canal de envio, PDF renomeado selecionado, rascunho de e-mail ou comentário de ping no GitHub e botões inline. |
 | `SIM A1 A2` | Aprova individualmente as ações `A1` e `A2` e publica os eventos de despacho (`vagas.dispatch.requested`). |
 | `SIM L1` | Aprova todas as ações agrupadas no lote `L1` de uma só vez. |
 | `SIM TODAS` | Aprova todas as ações pendentes da fila atual em lote. |
@@ -167,26 +168,41 @@ make test
 make lint
 ```
 
-### 7. Rodar o Worker Gmail (`IMAP IDLE`) e Instalar Serviços (`systemd --user`)
+### 7. Rodar os Workers (Gmail `IMAP IDLE` + Busca GitHub BR) e Instalar Serviços (`systemd --user`)
 
-Para testar ou executar manualmente o worker de triagem de e-mails (`job_autopilot.email.worker`):
+Para testar ou executar manualmente o worker de triagem de e-mails (`job_autopilot.email.worker`) ou o pipeline de busca GitHub BR (`job_autopilot.jobs.pipeline`):
 
 ```bash
-# Validação pontual sem persistir alterações/publicar notificações:
+# Validação pontual de e-mails sem persistir alterações/publicar notificações:
 make gmail-dry-run
 
 # Daemon persistente via IMAP IDLE:
 make run-gmail
+
+# Busca pontual GitHub BR em modo dry-run (InMemoryEventBus):
+make jobs-dry-run
+
+# Busca pontual GitHub BR publicando no NATS JetStream:
+make run-jobs
 ```
 
-Para manter o bot Telegram e o worker Gmail rodando em segundo plano no Linux mesmo após encerrar a sessão SSH/desktop:
+Para manter o bot Telegram, o worker Gmail e o timer diário de busca (09h e 18h) rodando em segundo plano no Linux mesmo após encerrar a sessão SSH/desktop:
 
 ```bash
 ./deploy/install_systemd.sh
 systemctl --user enable --now job-autopilot-bot.service
 systemctl --user enable --now job-autopilot-gmail.service
+systemctl --user enable --now job-autopilot-jobs.timer
 loginctl enable-linger "$USER"
 ```
+
+#### Preparação de Currículo (PDF Renomeado), Canais e Ping no GitHub
+
+Durante o pipeline de vagas (`job_autopilot.jobs.pipeline`):
+
+1. **Gates determinísticos + `mem.py match`:** bloqueia vagas fora do Location Gate (presencial/híbrido semanal fora de Presidente Prudente), idioma falado eliminatório ou stack incompatível, exigindo `score >= MIN_MATCH_SCORE`.
+2. **Detecção de canal de candidatura:** classifica a issue em `email_and_github_comment` (e-mail direto de recrutamento + ping na issue), `github_comment` (quando não há e-mail nem portal externo, gerando `github_comment_body` para aprovação) ou `manual_portal` (Gupy, InHire, etc. — registrada como `REMINDER_ONLY` sem envio automático).
+3. **Seleção e renomeação do PDF:** para canais com envio/anexo, seleciona o currículo mais aderente em `CURRICULO_DIR` e copia para `data/cvs/` com nome limpo específico para a vaga (`Curriculo_Leonardo_Coradeli_<Empresa>.pdf`), exibindo o caminho e o anexo em `/detalhes <A1>` / `VER <A1>`.
 
 ---
 
@@ -229,8 +245,10 @@ Abstrair a inteligência atrás de uma interface única (`AgentProvider`) permit
 - [x] **Fase 2 — Gmail IMAP IDLE**
   - Worker persistente `IMAP IDLE` (`job_autopilot.email.worker`) para detectar respostas de recrutadores, convites de entrevista e negativas em tempo real, com varredura de catch-up no startup, publicação de eventos em `vagas.notify.*` e suporte a `--once --dry-run`.
   - Integração com o bot Telegram via `/email` e `/atualizar`, além da unit `deploy/systemd/job-autopilot-gmail.service` e targets `make run-gmail` / `make gmail-dry-run`.
-- [ ] **Fase 3 — Busca GitHub BR + Gates Determinísticos**
-  - Coletor para repositórios brasileiros de vagas (`backend-br/vagas`, `frontendbr/vagas`, etc.) com aplicação automática de *gates* (localização, modelo, idioma e aderência técnica) antes da geração de ações `A1..An`.
+- [x] **Fase 3 — Busca GitHub BR + Gates Determinísticos**
+  - Cliente Bun `GitHubBrClient` + pipeline `JobsPipeline` (`job_autopilot.jobs.pipeline`) para coletar vagas de `backend-br/vagas`, `frontendbr/vagas`, `react-brasil/vagas` e `dotnetdevbr/vagas` com deduplicação contra `seen_jobs.json` e ações no NATS.
+  - Aplicação automática de *gates* determinísticos (localização, idioma, CNH e alertas de stack), match via `mem.py match --json`, seleção e renomeação do PDF do currículo em `data/cvs/` e geração de rascunhos para e-mail ou ping/comentário no GitHub (`github_comment`).
+  - Integração com `/buscar`, `/detalhes` (`VER A1`), timer `systemd --user` (`09:00` e `18:00`) e targets `make run-jobs` / `make jobs-dry-run`.
 - [ ] **Fase 4 — Disparo Automatizado (`SMTP` / `gh`)**
   - Consumidores de `vagas.dispatch.requested` para envio de candidaturas aprovadas via e-mail (SMTP com currículo em anexo) ou comentário/issue via `gh` CLI, registrando no funil somente após confirmação bem-sucedida.
 

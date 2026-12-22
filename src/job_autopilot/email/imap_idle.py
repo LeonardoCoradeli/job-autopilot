@@ -10,7 +10,7 @@ import select
 import threading
 import time
 from email.utils import parsedate_to_datetime
-from typing import Any, Optional
+from typing import Any
 
 from job_autopilot.email.parser import (
     EmailMessageSummary,
@@ -37,7 +37,7 @@ def quote_mailbox(mailbox: str) -> str:
     return name
 
 
-def _parse_date_iso(raw_date: Optional[str]) -> str:
+def _parse_date_iso(raw_date: str | None) -> str:
     """Converte cabeçalho Date RFC 2822 para ISO-8601 (ou retorna texto limpo)."""
     if not raw_date:
         return ""
@@ -51,7 +51,7 @@ def _parse_date_iso(raw_date: Optional[str]) -> str:
         return cleaned
 
 
-def _extract_uid(meta_bytes: bytes | str) -> Optional[str]:
+def _extract_uid(meta_bytes: bytes | str) -> str | None:
     """Extrai o UID numérico dos metadados retornados pelo comando FETCH."""
     raw = meta_bytes.encode("ascii", errors="ignore") if isinstance(meta_bytes, str) else meta_bytes
     match = _UID_RE.search(raw)
@@ -81,7 +81,7 @@ def _has_buffered_data(mail: imaplib.IMAP4_SSL, sock: Any) -> bool:
         try:
             if int(pending_fn()) > 0:
                 return True
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
     return False
 
@@ -103,18 +103,18 @@ class ImapIdleClient:
         mail.login(self.user, self.password)
         return mail
 
-    def close(self, mail: Optional[imaplib.IMAP4_SSL]) -> None:
+    def close(self, mail: imaplib.IMAP4_SSL | None) -> None:
         """Encerra conexão IMAP de forma segura sem propagar exceções."""
         if mail is None:
             return
         try:
             mail.logout()
-        except Exception:
+        except Exception:  # noqa: BLE001
             try:
                 shutdown = getattr(mail, "shutdown", None)
                 if callable(shutdown):
                     shutdown()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
 
     def discover_mailboxes(self, mail: imaplib.IMAP4_SSL) -> dict[str, list[str]]:
@@ -170,7 +170,7 @@ class ImapIdleClient:
         mail: imaplib.IMAP4_SSL,
         mailbox: str,
         since_date: str,
-        min_uid: Optional[int] = None,
+        min_uid: int | None = None,
     ) -> list[dict[str, Any]]:
         """Busca apenas cabeçalhos via BODY.PEEK sem marcar mensagens como lidas."""
         typ, _ = mail.select(quote_mailbox(mailbox), readonly=True)
@@ -258,7 +258,7 @@ class ImapIdleClient:
         if ftyp != "OK" or not fdata:
             raise RuntimeError(f"Falha ao buscar corpo UID {uid} em {mailbox!r}: status={ftyp}")
 
-        raw_email: Optional[bytes] = None
+        raw_email: bytes | None = None
         for item in fdata:
             if isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], (bytes, bytearray)):
                 raw_email = bytes(item[1])
@@ -288,7 +288,7 @@ class ImapIdleClient:
         self,
         mail: imaplib.IMAP4_SSL,
         timeout_seconds: int = 900,
-        stop_event: Optional[threading.Event] = None,
+        stop_event: threading.Event | None = None,
     ) -> bool:
         """Executa RFC 2177 IMAP IDLE até '* <N> EXISTS', timeout ou stop_event."""
         if stop_event is not None and stop_event.is_set():

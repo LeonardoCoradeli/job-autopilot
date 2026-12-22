@@ -74,19 +74,14 @@ class TestSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             env_file = Path(tmpdir) / ".env"
             env_file.write_text(
-                "\n".join(
-                    [
-                        "NATS_URL=nats://10.0.0.5:4222",
-                        "TELEGRAM_BOT_TOKEN=tok-from-file",
-                        "TELEGRAM_CHAT_ID=123456789",
-                        "NOTIFY_WINDOW_START=14:00",
-                        "NOTIFY_WINDOW_END=21:30",
-                        "FLUSH_INTERVAL_MINUTES=30",
-                        "AGENT_PROVIDER=http",
-                        "MAX_APPLICATIONS_PER_DAY=8",
-                    ]
-                )
-                + "\n",
+                "NATS_URL=nats://10.0.0.5:4222\n"
+                "TELEGRAM_BOT_TOKEN=tok-from-file\n"
+                "TELEGRAM_CHAT_ID=123456789\n"
+                "NOTIFY_WINDOW_START=14:00\n"
+                "NOTIFY_WINDOW_END=21:30\n"
+                "FLUSH_INTERVAL_MINUTES=30\n"
+                "AGENT_PROVIDER=http\n"
+                "MAX_APPLICATIONS_PER_DAY=8\n",
                 encoding="utf-8",
             )
             with patch.dict(
@@ -396,9 +391,11 @@ class TestNatsJetStreamBus(unittest.IsolatedAsyncioTestCase):
                 raise ImportError("No module named 'nats'")
             return real_import(name, *args, **kwargs)
 
-        with patch.object(builtins, "__import__", side_effect=fake_import):
-            with self.assertRaises(RuntimeError) as ctx:
-                await bus.connect()
+        with (
+            patch.object(builtins, "__import__", side_effect=fake_import),
+            self.assertRaises(RuntimeError) as ctx,
+        ):
+            await bus.connect()
         self.assertIn("nats-py", str(ctx.exception))
 
     async def test_connect_and_publish_with_mocked_nats(self) -> None:

@@ -6,9 +6,10 @@ import email.message
 import html
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from email.header import decode_header
-from typing import Any, Optional, Sequence
+from typing import Any
 
 
 @dataclass
@@ -32,9 +33,9 @@ class ClassificationResult:
     """Resultado determinístico da classificação de um e-mail."""
 
     kind: str  # "STATUS_UPDATE" | "ACTION_REQUIRED" | "JOB_ALERT" | "IGNORE"
-    matched_vaga_id: Optional[int]
+    matched_vaga_id: int | None
     matched_empresa: str
-    suggested_status: Optional[str]
+    suggested_status: str | None
     summary: str
     priority: str = "normal"
     matched_keywords: list[str] = field(default_factory=list)
@@ -217,7 +218,7 @@ _JOB_ALERT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
-def _normalize_text(value: Optional[str]) -> str:
+def _normalize_text(value: str | None) -> str:
     """Remove acentos, converte para minúsculas e normaliza espaços."""
     if not value:
         return ""
@@ -226,7 +227,7 @@ def _normalize_text(value: Optional[str]) -> str:
     return " ".join(without_accents.lower().split())
 
 
-def decode_mime_header(value: Optional[str]) -> str:
+def decode_mime_header(value: str | None) -> str:
     """Decodifica cabeçalhos MIME (UTF-8, ISO-8859-1, etc.) em string limpa."""
     if not value:
         return ""
@@ -358,8 +359,7 @@ def _match_company_in_fields(
             score += 4
         if pattern.search(body_norm):
             score += 2
-        if score > best_score:
-            best_score = score
+        best_score = max(best_score, score)
     return best_score
 
 
@@ -400,7 +400,7 @@ def match_vaga(
     subject: str,
     body: str,
     active_vagas: Sequence[dict[str, Any]],
-) -> Optional[dict[str, Any]]:
+) -> dict[str, Any] | None:
     """Casa uma vaga ativa com remetente/assunto/corpo evitando falsos positivos (< 3 chars)."""
     if not active_vagas:
         return None
@@ -411,7 +411,7 @@ def match_vaga(
     sender_compact = re.sub(r"[^a-z0-9]", "", sender_norm)
     text_norm = f"{subject_norm}\n{body_norm}"
 
-    best_vaga: Optional[dict[str, Any]] = None
+    best_vaga: dict[str, Any] | None = None
     best_rank: tuple[int, int, int, int] = (0, 0, 0, 0)
 
     for vaga in active_vagas:
@@ -477,7 +477,7 @@ def classify_email(
 
     # Prioridade 1: ACTION_REQUIRED (convites, prazos/links de testes, admissão/documentos)
     invite_hits: list[str] = []
-    invite_status: Optional[str] = None
+    invite_status: str | None = None
     for label, pattern, status in _ACTION_INVITE_PATTERNS:
         if pattern.search(content_norm):
             invite_hits.append(label)
@@ -496,7 +496,7 @@ def classify_email(
         )
 
     test_hits: list[str] = []
-    test_status: Optional[str] = None
+    test_status: str | None = None
     for label, pattern, status in _ACTION_TEST_PATTERNS:
         if pattern.search(content_norm):
             test_hits.append(label)

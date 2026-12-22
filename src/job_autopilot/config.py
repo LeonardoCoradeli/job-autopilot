@@ -6,13 +6,23 @@ import os
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 _DEFAULT_ORGANIZADOR_DIR = Path("/home/coradeli/Documentos/Organizador de vagas")
+_DEFAULT_CURRICULO_DIR = Path("/home/coradeli/Documentos/Curriculo")
 
 
 def _default_agy_bin() -> str:
     return shutil.which("agy") or "/home/coradeli/.local/bin/agy"
+
+
+def _default_bun_bin() -> str:
+    return shutil.which("bun") or "/home/coradeli/.local/share/mise/installs/bun/latest/bin/bun"
+
+
+def _parse_float(raw: str | None, default: float) -> float:
+    if raw is None or raw.strip() == "":
+        return default
+    return float(raw.strip())
 
 
 def _parse_dotenv_stdlib(path: Path) -> dict[str, str]:
@@ -59,13 +69,13 @@ def _load_env_file(path: Path) -> dict[str, str]:
         return _parse_dotenv_stdlib(path)
 
 
-def _parse_bool(raw: Optional[str], default: bool) -> bool:
+def _parse_bool(raw: str | None, default: bool) -> bool:
     if raw is None or raw.strip() == "":
         return default
     return raw.strip().lower() in ("1", "true", "yes", "on", "sim")
 
 
-def _parse_int(raw: Optional[str], default: int) -> int:
+def _parse_int(raw: str | None, default: int) -> int:
     if raw is None or raw.strip() == "":
         return default
     return int(raw.strip())
@@ -104,13 +114,17 @@ class Settings:
     gmail_idle_refresh_minutes: int = 15
     gmail_catchup_days: int = 3
     gmail_sync_enabled: bool = True
+    curriculo_dir: Path = _DEFAULT_CURRICULO_DIR
+    min_match_score: float = 55.0
+    jobs_search_limit: int = 15
+    bun_bin: str = field(default_factory=_default_bun_bin)
 
     def __post_init__(self) -> None:
         if not self.telegram_notify_chat_id and self.telegram_chat_id:
             object.__setattr__(self, "telegram_notify_chat_id", self.telegram_chat_id)
 
     @classmethod
-    def from_env(cls, env_path: Optional[Path] = None) -> Settings:
+    def from_env(cls, env_path: Path | None = None) -> Settings:
         """Carrega Settings combinando arquivo .env (opcional) e os.environ."""
         if env_path is not None:
             resolved_env = Path(env_path).expanduser().resolve()
@@ -156,6 +170,14 @@ class Settings:
             get("GMAIL_APP_PASSWORD") or org_env.get("GMAIL_APP_PASSWORD", "")
         ).replace(" ", "").strip()
 
+        curriculo_raw = get("CURRICULO_DIR")
+        curriculo_dir = (
+            Path(curriculo_raw).expanduser()
+            if curriculo_raw
+            else _DEFAULT_CURRICULO_DIR
+        )
+        bun_bin = get("BUN_BIN") or _default_bun_bin()
+
         return cls(
             project_dir=project_dir,
             nats_url=get("NATS_URL", "nats://127.0.0.1:4222") or "nats://127.0.0.1:4222",
@@ -187,4 +209,8 @@ class Settings:
             gmail_idle_refresh_minutes=_parse_int(get("GMAIL_IDLE_REFRESH_MINUTES"), 15),
             gmail_catchup_days=_parse_int(get("GMAIL_CATCHUP_DAYS"), 3),
             gmail_sync_enabled=_parse_bool(get("GMAIL_SYNC_ENABLED"), True),
+            curriculo_dir=curriculo_dir,
+            min_match_score=_parse_float(get("MIN_MATCH_SCORE"), 55.0),
+            jobs_search_limit=_parse_int(get("JOBS_SEARCH_LIMIT"), 15),
+            bun_bin=bun_bin,
         )

@@ -253,7 +253,9 @@ class TestCommandRouter(unittest.IsolatedAsyncioTestCase):
 
         status_txt, _ = await self.router.handle_message("1001", "/status")
         self.assertIn("Status do Job Autopilot", status_txt)
-        self.assertIn("pending_actions: 3", status_txt)
+        self.assertIn("Ações pendentes: 3", status_txt)
+        self.assertIn("/detalhes", status_txt)
+        self.assertNotIn("pending_actions: 3", status_txt)
 
         fila_txt, _ = await self.router.handle_message("1001", "/fila")
         self.assertIn("Lote L1:", fila_txt)

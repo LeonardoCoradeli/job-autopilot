@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from job_autopilot.config import Settings
 
@@ -18,15 +18,15 @@ class AgentReply:
     """Resposta normalizada retornada por qualquer provedor de agente."""
 
     text: str
-    conversation_id: Optional[str] = None
-    error: Optional[str] = None
+    conversation_id: str | None = None
+    error: str | None = None
 
 
 class AgentProvider:
     """Interface base para provedores de agente."""
 
     async def ask(
-        self, prompt: str, conversation_id: Optional[str] = None
+        self, prompt: str, conversation_id: str | None = None
     ) -> AgentReply:
         """Envia um prompt ao agente e retorna a resposta estruturada."""
         raise NotImplementedError
@@ -49,7 +49,7 @@ class AgyCliProvider(AgentProvider):
         self._lock = asyncio.Lock()
 
     def build_command(
-        self, prompt: str, conversation_id: Optional[str] = None
+        self, prompt: str, conversation_id: str | None = None
     ) -> list[str]:
         """Monta a linha de comando exata para invocação headless do `agy`."""
         return [
@@ -66,7 +66,7 @@ class AgyCliProvider(AgentProvider):
         ]
 
     async def ask(
-        self, prompt: str, conversation_id: Optional[str] = None
+        self, prompt: str, conversation_id: str | None = None
     ) -> AgentReply:
         cmd = self.build_command(prompt, conversation_id=conversation_id)
         async with self._lock:
@@ -95,7 +95,7 @@ class AgyCliProvider(AgentProvider):
                     proc.communicate(),
                     timeout=self.timeout_seconds + 15,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 try:
                     proc.kill()
                     await proc.wait()
@@ -151,7 +151,7 @@ class HttpAgentProvider(AgentProvider):
         self.timeout_seconds = max(1, int(timeout_seconds))
 
     def _post_sync(
-        self, prompt: str, conversation_id: Optional[str] = None
+        self, prompt: str, conversation_id: str | None = None
     ) -> AgentReply:
         if not self.endpoint_url:
             return AgentReply(
@@ -219,7 +219,7 @@ class HttpAgentProvider(AgentProvider):
         )
 
     async def ask(
-        self, prompt: str, conversation_id: Optional[str] = None
+        self, prompt: str, conversation_id: str | None = None
     ) -> AgentReply:
         return await asyncio.to_thread(self._post_sync, prompt, conversation_id)
 

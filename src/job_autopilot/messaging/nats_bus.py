@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import uuid
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any
 
 from job_autopilot.messaging.bus import (
     ALL_BUCKETS,
@@ -146,7 +145,7 @@ class NatsJetStreamBus(BaseEventBus):
         if self._nc is not None:
             try:
                 await self._nc.drain()
-            except Exception:
+            except Exception:  # noqa: BLE001
                 await self._nc.close()
         self._nc = None
         self._js = None
@@ -204,7 +203,7 @@ class NatsJetStreamBus(BaseEventBus):
             await self._ensure_kv_bucket(bucket)
 
     async def publish(
-        self, subject: str, payload: dict[str, Any], dedup_key: Optional[str] = None
+        self, subject: str, payload: dict[str, Any], dedup_key: str | None = None
     ) -> str:
         js = self._require_js()
         envelope = EventEnvelope(
@@ -258,7 +257,7 @@ class NatsJetStreamBus(BaseEventBus):
 
         try:
             msgs = await sub.fetch(batch=batch, timeout=timeout)
-        except (self._nats_timeout_error, asyncio.TimeoutError, TimeoutError):
+        except (self._nats_timeout_error, TimeoutError):
             return []
 
         result: list[QueueMessage] = []
@@ -271,7 +270,7 @@ class NatsJetStreamBus(BaseEventBus):
             result.append(NatsQueueMessage(msg=msg, envelope=envelope, bus=self))
         return result
 
-    async def _read_dlq_messages(self, limit: int) -> list[tuple[Optional[int], EventEnvelope]]:
+    async def _read_dlq_messages(self, limit: int) -> list[tuple[int | None, EventEnvelope]]:
         js = self._require_js()
         if limit <= 0:
             return []
@@ -286,13 +285,13 @@ class NatsJetStreamBus(BaseEventBus):
 
         target_count = min(limit, int(info.state.messages))
         sub = await js.pull_subscribe("dlq.>", durable=None, stream=self.stream_dlq)
-        items: list[tuple[Optional[int], EventEnvelope]] = []
+        items: list[tuple[int | None, EventEnvelope]] = []
         try:
             while len(items) < target_count:
                 remaining = target_count - len(items)
                 try:
                     msgs = await sub.fetch(batch=min(remaining, 50), timeout=0.5)
-                except (self._nats_timeout_error, asyncio.TimeoutError, TimeoutError):
+                except (self._nats_timeout_error, TimeoutError):
                     break
                 if not msgs:
                     break
@@ -308,7 +307,7 @@ class NatsJetStreamBus(BaseEventBus):
         finally:
             try:
                 await sub.unsubscribe()
-            except Exception:
+            except Exception:  # noqa: BLE001, S110
                 pass
 
         return items
@@ -337,7 +336,7 @@ class NatsJetStreamBus(BaseEventBus):
 
         return replayed
 
-    async def kv_get(self, bucket: str, key: str) -> Optional[str]:
+    async def kv_get(self, bucket: str, key: str) -> str | None:
         kv = await self._ensure_kv_bucket(bucket)
         safe_key = sanitize_kv_key(key)
         not_found = (self._js_errors.KeyNotFoundError, self._js_errors.KeyDeletedError)

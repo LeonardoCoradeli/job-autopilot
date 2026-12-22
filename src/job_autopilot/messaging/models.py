@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Mapping, Optional, Self
+from datetime import UTC, datetime
+from typing import Any, Self
 
 
 def utc_now_iso() -> str:
     """Retorna timestamp UTC atual em formato ISO-8601."""
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def _decode_json(raw: str | bytes) -> dict[str, Any]:
     text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
     data = json.loads(text)
     if not isinstance(data, dict):
-        raise ValueError("Payload JSON deve representar um objeto.")
+        raise ValueError("Payload JSON deve representar um objeto.")  # noqa: TRY004
     return data
 
 
@@ -32,7 +33,7 @@ class EventEnvelope:
     attempts: int = 0
     max_attempts: int = 5
     last_error: str = ""
-    dedup_key: Optional[str] = None
+    dedup_key: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -67,8 +68,8 @@ class NotificationItem:
     title: str
     body: str
     priority: str = "normal"
-    action_short_id: Optional[str] = None
-    batch_id: Optional[str] = None
+    action_short_id: str | None = None
+    batch_id: str | None = None
     created_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -105,16 +106,18 @@ class PendingAction:
     target: str
     company: str
     title: str
-    dedup_key: Optional[str] = None
-    batch_id: Optional[str] = None
+    dedup_key: str | None = None
+    batch_id: str | None = None
     url: str = ""
     score: float = 0.0
     matches: list[str] = field(default_factory=list)
     gaps: list[str] = field(default_factory=list)
     alerts: list[str] = field(default_factory=list)
     cv_path: str = ""
+    cv_attachment_name: str = ""
     draft_subject: str = ""
     draft_body: str = ""
+    github_comment_body: str = ""
     status: str = "PENDING_APPROVAL"
     error_msg: str = ""
     created_at: str = ""
@@ -140,8 +143,10 @@ class PendingAction:
             gaps=[str(x) for x in (data.get("gaps") or [])],
             alerts=[str(x) for x in (data.get("alerts") or [])],
             cv_path=str(data.get("cv_path", "")),
+            cv_attachment_name=str(data.get("cv_attachment_name", "")),
             draft_subject=str(data.get("draft_subject", "")),
             draft_body=str(data.get("draft_body", "")),
+            github_comment_body=str(data.get("github_comment_body", "")),
             status=str(data.get("status", "PENDING_APPROVAL")),
             error_msg=str(data.get("error_msg", "")),
             created_at=str(data.get("created_at", "")),

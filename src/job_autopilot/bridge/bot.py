@@ -8,7 +8,8 @@ import inspect
 import logging
 import signal
 import sys
-from typing import Any, Awaitable, Callable, Optional
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from job_autopilot.agent.provider import build_agent_provider
 from job_autopilot.bridge.digest import flush_digest
@@ -22,7 +23,9 @@ logger = logging.getLogger("job_autopilot.bridge.bot")
 BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "ajuda", "description": "Lista comandos disponíveis"},
     {"command": "status", "description": "Status do NATS, janela e DLQ"},
+    {"command": "detalhes", "description": "Diagnóstico detalhado do sistema"},
     {"command": "funil", "description": "Consulta vagas no vagas.db"},
+    {"command": "buscar", "description": "Busca vagas diretas no GitHub BR"},
     {"command": "email", "description": "Varredura imediata de e-mails"},
     {"command": "atualizar", "description": "Entrega novidades e buffer agora"},
     {"command": "fila", "description": "Lista vagas pendentes e lotes"},
@@ -57,7 +60,7 @@ def _build_nats_bus(settings: Settings) -> NatsJetStreamBus:
     return NatsJetStreamBus(**kwargs)  # type: ignore[call-arg]
 
 
-def _parse_offset(raw: Any) -> Optional[int]:
+def _parse_offset(raw: Any) -> int | None:
     if raw is None:
         return None
     if isinstance(raw, int):
@@ -141,7 +144,7 @@ async def _digest_loop(
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=interval_sec)
             break
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
         try:
@@ -159,12 +162,12 @@ async def _typing_loop(
     while not stop_event.is_set():
         try:
             await tg.send_chat_action(chat_id, "typing")
-        except Exception:
+        except Exception:  # noqa: BLE001, S110
             pass
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=4.0)
             break
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
 
 
@@ -185,6 +188,8 @@ async def _handle_update(
             lower = text.strip().lower()
             if lower == "/email":
                 await tg.send_message(chat_id, "Verificando e-mails no Gmail...")
+            elif lower == "/buscar":
+                await tg.send_message(chat_id, "Buscando vagas diretas no GitHub BR...")
             elif lower == "/atualizar" or "atualiz" in lower or "novidad" in lower:
                 await tg.send_message(chat_id, "Verificando atualizações...")
 
@@ -241,7 +246,8 @@ async def run_bot(settings: Settings) -> None:
         logger.warning("Falha ao registrar menu de comandos do Telegram: %s", exc)
     agent = build_agent_provider(settings)
 
-    email_refresh_callback: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None
+    email_refresh_callback: Callable[[], Awaitable[dict[str, Any]]] | None = None
+    jobs_refresh_callback: Callable[[], Awaitable[dict[str, Any]]] | None = None
     refresh_callbacks: list[Callable[[], Awaitable[dict[str, Any]]]] = []
     if settings.gmail_user.strip() and settings.gmail_app_password.strip():
         from job_autopilot.email.worker import GmailWatcher
@@ -252,7 +258,20 @@ async def run_bot(settings: Settings) -> None:
             )
 
         email_refresh_callback = _check_gmail
-        refresh_callbacks = [_check_gmail]
+        refresh_callbacks.append(_check_gmail)
+
+    try:
+        from job_autopilot.jobs.pipeline import JobsPipeline
+    except ImportError:
+        JobsPipeline = None  # type: ignore[assignment,misc]
+
+    if JobsPipeline is not None:
+
+        async def _search_jobs() -> dict[str, Any]:
+            return await JobsPipeline(bus, settings).run_search()
+
+        jobs_refresh_callback = _search_jobs
+        refresh_callbacks.append(_search_jobs)
 
     router = CommandRouter(
         bus,
@@ -261,6 +280,7 @@ async def run_bot(settings: Settings) -> None:
         tg=tg,
         refresh_callbacks=refresh_callbacks,
         email_refresh_callback=email_refresh_callback,
+        jobs_refresh_callback=jobs_refresh_callback,
     )
 
     stop_event = asyncio.Event()
@@ -289,7 +309,7 @@ async def run_bot(settings: Settings) -> None:
                 logger.warning("Erro no polling do Telegram: %s", exc)
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
                 continue
             except asyncio.CancelledError:
@@ -298,7 +318,7 @@ async def run_bot(settings: Settings) -> None:
                 logger.exception("Erro inesperado no polling do Telegram")
                 try:
                     await asyncio.wait_for(stop_event.wait(), timeout=5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
                 continue
 
@@ -348,7 +368,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """Ponto de entrada CLI do bot."""
     parser = build_arg_parser()
     args = parser.parse_args(argv)

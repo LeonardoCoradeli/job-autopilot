@@ -6,7 +6,7 @@ import asyncio
 import json
 import urllib.error
 import urllib.request
-from typing import Any, Optional
+from typing import Any
 
 
 class TelegramError(RuntimeError):
@@ -52,8 +52,8 @@ class TelegramClient:
     def _sync_request(
         self,
         method: str,
-        payload: Optional[dict[str, Any]] = None,
-        timeout: Optional[int] = None,
+        payload: dict[str, Any] | None = None,
+        timeout: int | None = None,
     ) -> Any:
         if not self.token:
             raise TelegramError("TELEGRAM_BOT_TOKEN não configurado.")
@@ -93,8 +93,8 @@ class TelegramClient:
     async def _request(
         self,
         method: str,
-        payload: Optional[dict[str, Any]] = None,
-        timeout: Optional[int] = None,
+        payload: dict[str, Any] | None = None,
+        timeout: int | None = None,
     ) -> Any:
         return await asyncio.to_thread(self._sync_request, method, payload, timeout)
 
@@ -104,7 +104,7 @@ class TelegramClient:
         return dict(result or {})
 
     async def get_updates(
-        self, offset: Optional[int] = None, timeout: int = 25
+        self, offset: int | None = None, timeout: int = 25
     ) -> list[dict[str, Any]]:
         """Busca updates via long-polling."""
         payload: dict[str, Any] = {
@@ -127,7 +127,7 @@ class TelegramClient:
         self,
         chat_id: str | int,
         text: str,
-        reply_markup: Optional[dict[str, Any]] = None,
+        reply_markup: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Envia mensagem em texto puro (sem parse_mode), dividindo se exceder 3800 chars."""
         chunks = split_message(text)

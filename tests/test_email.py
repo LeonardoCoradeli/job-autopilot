@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import email.message
 import socket
 import sqlite3
 import tempfile
@@ -10,7 +9,7 @@ import threading
 import unittest
 from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 from job_autopilot.agent.provider import AgentProvider, AgentReply
@@ -32,7 +31,7 @@ from job_autopilot.messaging import InMemoryEventBus
 
 class FakeAgent(AgentProvider):
     async def ask(
-        self, prompt: str, conversation_id: Optional[str] = None
+        self, prompt: str, conversation_id: str | None = None
     ) -> AgentReply:
         return AgentReply(text="Ok", conversation_id=conversation_id)
 
@@ -77,7 +76,7 @@ class RecordingFakeMail:
     def __init__(
         self,
         search_uids: bytes = b"101",
-        fetch_items: Optional[list[Any]] = None,
+        fetch_items: list[Any] | None = None,
     ) -> None:
         self.select_calls: list[tuple[str, bool]] = []
         self.uid_calls: list[tuple[Any, ...]] = []
@@ -410,7 +409,7 @@ class TestImapIdleClient(unittest.TestCase):
                     done_line += chunk
                 server_received.append(done_line)
                 server_sock.sendall(tag + b" OK IDLE terminated\r\n")
-            except BaseException as exc:  # pragma: no cover - debug fallback
+            except BaseException as exc:  # noqa: BLE001  # pragma: no cover - debug fallback
                 server_error.append(exc)
 
         thread = threading.Thread(target=server_thread, daemon=True)
@@ -714,6 +713,7 @@ class TestRouterEmailCommand(unittest.IsolatedAsyncioTestCase):
     async def test_cli_dry_run_uses_in_memory_bus_without_nats(self) -> None:
         import argparse
         from unittest.mock import patch
+
         from job_autopilot.email import worker as worker_mod
 
         args = argparse.Namespace(once=True, dry_run=True, days=2, log_level="INFO")

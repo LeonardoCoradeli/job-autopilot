@@ -6,8 +6,9 @@ import asyncio
 import inspect
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Optional, Sequence
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from job_autopilot.agent.provider import AgentProvider
@@ -45,7 +46,7 @@ async def _maybe_await(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any
     return result
 
 
-def _extract_kv_str(value: Any) -> Optional[str]:
+def _extract_kv_str(value: Any) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
@@ -104,8 +105,10 @@ def _format_action_details(action: Any) -> str:
     gaps = _get_field(action, "gaps", default=None)
     alerts = _get_field(action, "alerts", default=None)
     cv_path = _get_field(action, "cv_path", default="")
+    cv_attachment_name = _get_field(action, "cv_attachment_name", default="")
     draft_subject = _get_field(action, "draft_subject", default="")
     draft_body = _get_field(action, "draft_body", default="")
+    github_comment_body = _get_field(action, "github_comment_body", default="")
     summary = _get_field(action, "summary", "description", "details", "reason", default="")
     error_msg = _get_field(action, "error_msg", "error", default="")
     created_at = _get_field(action, "created_at", default="")
@@ -137,17 +140,22 @@ def _format_action_details(action: Any) -> str:
         lines.append(f"Alertas: {', '.join(str(a) for a in alerts)}")
     if cv_path:
         lines.append(f"Currículo: {cv_path}")
+    if cv_attachment_name:
+        lines.append(f"PDF anexo: {cv_attachment_name}")
     if draft_subject:
         lines.append(f"Assunto: {draft_subject}")
     if draft_body:
         lines.append("")
         lines.append(f"Rascunho:\n{draft_body.strip()}")
+    if github_comment_body:
+        lines.append("")
+        lines.append(f"Comentário GitHub (ping):\n{str(github_comment_body).strip()}")
     if summary:
         lines.append("")
         lines.append(str(summary).strip())
     if isinstance(payload, dict) and payload:
         for key in ("vaga_url", "url", "company", "empresa", "observacoes", "notes", "fit"):
-            if key in payload and payload[key]:
+            if payload.get(key):
                 val = str(payload[key]).strip()
                 if val and val not in (url, company, summary):
                     lines.append(f"{key}: {val}")
@@ -167,10 +175,11 @@ class CommandRouter:
         bus: BaseEventBus,
         settings: Settings,
         agent: AgentProvider,
-        tg: Optional[TelegramClient] = None,
-        dispatch_callback: Optional[Callable[[PendingAction], Awaitable[Any] | Any]] = None,
-        refresh_callbacks: Optional[Sequence[Callable[[], Awaitable[Any] | Any]]] = None,
-        email_refresh_callback: Optional[Callable[[], Awaitable[Any] | Any]] = None,
+        tg: TelegramClient | None = None,
+        dispatch_callback: Callable[[PendingAction], Awaitable[Any] | Any] | None = None,
+        refresh_callbacks: Sequence[Callable[[], Awaitable[Any] | Any]] | None = None,
+        email_refresh_callback: Callable[[], Awaitable[Any] | Any] | None = None,
+        jobs_refresh_callback: Callable[[], Awaitable[Any] | Any] | None = None,
     ) -> None:
         self.bus = bus
         self.settings = settings
@@ -179,6 +188,7 @@ class CommandRouter:
         self.dispatch_callback = dispatch_callback
         self.refresh_callbacks = list(refresh_callbacks or [])
         self.email_refresh_callback = email_refresh_callback
+        self.jobs_refresh_callback = jobs_refresh_callback
 
     def is_allowed(self, chat_id: str | int) -> bool:
         """Allowlist estrita baseada em `settings.telegram_chat_id`."""
@@ -188,45 +198,117 @@ class CommandRouter:
         return str(chat_id).strip() == allowed
 
     def _help_text(self) -> str:
-        return "\n".join(
-            [
-                "Comandos disponíveis:",
-                "/status — Status do barramento NATS, provedor e janela de notificação",
-                "/funil [STATUS] — Consulta o funil no vagas.db (via mem.py)",
-                "/fila — Lista ações pendentes agrupadas por lote",
-                "/atualizar — Verifica novidades agora e drena notificações (ignora silêncio)",
-                "/email — varredura imediata de e-mails no Gmail",
-                "/erros — Lista itens na Dead-Letter Queue (DLQ)",
-                "/reprocessar [id|todos] — Reprocessa mensagens da DLQ",
-                "",
-                "Ações em lote ou individuais:",
-                "VER <A1> — Ver detalhes completos e botões inline",
-                "SIM <A1|A1 A2|L1|TODAS> — Aprovar/disparar ação(ões)",
-                "PULAR <A1|A1 A2|L1|TODAS> — Pular ação(ões)",
-                "",
-                "Qualquer outra mensagem é encaminhada ao agente conectado.",
-            ]
+        return (
+            "Comandos disponíveis:\n"
+            "/status — Status do sistema, provedor e janela de notificação\n"
+            "/detalhes — Diagnóstico detalhado (ações, Gmail, offset, DLQ)\n"
+            "/funil [STATUS] — Consulta o funil no vagas.db (via mem.py)\n"
+            "/buscar — Busca vagas diretas no GitHub BR\n"
+            "/fila — Lista ações pendentes agrupadas por lote\n"
+            "/atualizar — Verifica novidades agora e drena notificações (ignora silêncio)\n"
+            "/email — Varredura imediata de e-mails no Gmail\n"
+            "/erros — Lista itens na Dead-Letter Queue (DLQ)\n"
+            "/reprocessar [id|todos] — Reprocessa mensagens da DLQ\n"
+            "\n"
+            "Ações em lote ou individuais:\n"
+            "VER <A1> — Ver detalhes completos e botões inline\n"
+            "SIM <A1|A1 A2|L1|TODAS> — Aprovar/disparar ação(ões)\n"
+            "PULAR <A1|A1 A2|L1|TODAS> — Pular ação(ões)\n"
+            "\n"
+            "Qualquer outra mensagem é encaminhada ao agente conectado."
         )
 
     async def _handle_status(self) -> str:
         stats = await self.bus.get_stats()
-        last_flush = _extract_kv_str(
-            await self.bus.kv_get("vagas_state", "last_flush_at")
-        )
+        stats_dict = stats if isinstance(stats, dict) else {}
+        last_flush = _extract_kv_str(stats_dict.get("last_flush_at"))
+        if not last_flush:
+            last_flush = _extract_kv_str(
+                await self.bus.kv_get("vagas_state", "last_flush_at")
+            )
+
+        pending_actions = stats_dict.get("pending_actions", 0)
+        batches_total = stats_dict.get("batches_total", 0)
+        buffered_notifications = stats_dict.get("buffered_notifications", 0)
+        seen_emails_count = stats_dict.get("seen_emails_count", 0)
+        dlq_count = stats_dict.get("dlq_count", 0)
+
         lines = [
             "Status do Job Autopilot:",
-            f"- Provedor: {self.settings.agent_provider}",
-            f"- Janela de notificação: {self.settings.notify_window_start}-{self.settings.notify_window_end} ({self.settings.notify_tz})",
-            f"- Limite diário de envios: {self.settings.max_applications_per_day}",
+            f"- Provedor ativo: {self.settings.agent_provider}",
+            f"- Janela: {self.settings.notify_window_start}-{self.settings.notify_window_end} ({self.settings.notify_tz})",
+            f"- Limite diário: {self.settings.max_applications_per_day}",
             f"- Último flush: {last_flush or 'nunca'}",
+            f"- Ações pendentes: {pending_actions}",
+            f"- Lotes: {batches_total}",
+            f"- Buffer de notificações: {buffered_notifications}",
+            f"- E-mails já triados: {seen_emails_count}",
+            f"- Erros na DLQ: {dlq_count}",
+            "",
+            "Use /detalhes para ver diagnósticos detalhados.",
         ]
-        if isinstance(stats, dict) and stats:
-            lines.append("- Barramento NATS:")
-            for key, value in stats.items():
-                lines.append(f"  * {key}: {value}")
         return "\n".join(lines)
 
-    async def _handle_funil(self, status_filter: Optional[str]) -> str:
+    async def _handle_detalhes(self) -> str:
+        stats = await self.bus.get_stats()
+        stats_dict = stats if isinstance(stats, dict) else {}
+
+        actions_by_status = stats_dict.get("actions_by_status") or {}
+        gmail_last_uids = stats_dict.get("gmail_last_uids") or {}
+        telegram_offset = _extract_kv_str(stats_dict.get("telegram_update_offset"))
+        last_flush = _extract_kv_str(stats_dict.get("last_flush_at"))
+        if not last_flush:
+            last_flush = _extract_kv_str(
+                await self.bus.kv_get("vagas_state", "last_flush_at")
+            )
+        dlq_count = stats_dict.get("dlq_count")
+        dlq_items = await self.bus.list_dlq(limit=1000)
+        total_dlq = dlq_count if isinstance(dlq_count, int) else len(dlq_items)
+
+        lines = ["Diagnóstico detalhado:"]
+
+        lines.append("")
+        lines.append("Ações por status:")
+        if isinstance(actions_by_status, dict) and actions_by_status:
+            for status_name, count in sorted(actions_by_status.items()):
+                lines.append(f"- {status_name}: {count}")
+        else:
+            lines.append("- nenhuma ação registrada")
+
+        lines.append("")
+        lines.append("Pastas Gmail monitoradas:")
+        if isinstance(gmail_last_uids, dict) and gmail_last_uids:
+            for folder, uid in sorted(gmail_last_uids.items()):
+                lines.append(f"- {folder}: último UID {uid}")
+        else:
+            lines.append("- nenhuma pasta sincronizada ainda")
+
+        lines.append("")
+        lines.append("Estado do bridge:")
+        lines.append(f"- Telegram offset: {telegram_offset or 'não definido'}")
+        lines.append(f"- Último flush (last_flush_at): {last_flush or 'nunca'}")
+
+        lines.append("")
+        lines.append(f"Itens na DLQ ({total_dlq}):")
+        if dlq_items:
+            for idx, item in enumerate(dlq_items[-5:], start=1):
+                item_id = _get_field(
+                    item, "event_id", "id", "seq", "msg_id", default=str(idx)
+                )
+                subj = _get_field(item, "original_subject", "subject", default="?")
+                err = _get_field(
+                    item, "last_error", "error", "error_msg", default="erro desconhecido"
+                )
+                attempts = _get_field(item, "attempts", default=1)
+                lines.append(
+                    f"- [{str(item_id)[:8]}] {subj} (tentativas={attempts}): {err}"
+                )
+        else:
+            lines.append("- nenhum")
+
+        return "\n".join(lines)
+
+    async def _handle_funil(self, status_filter: str | None) -> str:
         cmd = ["python3", "mem.py", "funnel"]
         if status_filter:
             cmd.extend(["--status", status_filter.strip().upper()])
@@ -245,7 +327,7 @@ class CommandRouter:
 
         try:
             stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=20)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             try:
                 proc.kill()
                 await proc.wait()
@@ -295,7 +377,7 @@ class CommandRouter:
             )
         return "\n".join(lines)
 
-    async def _handle_reprocessar(self, target: Optional[str]) -> str:
+    async def _handle_reprocessar(self, target: str | None) -> str:
         effective_target = (target or "todos").strip() or "todos"
         result = await self.bus.replay_dlq(effective_target)
         if isinstance(result, int):
@@ -316,7 +398,7 @@ class CommandRouter:
 
         try:
             result = await _maybe_await(self.email_refresh_callback)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return f"Erro ao executar triagem de e-mail: {exc}"
 
         if isinstance(result, dict):
@@ -354,12 +436,53 @@ class CommandRouter:
             return "Triagem de e-mail concluída."
         return f"Triagem de e-mail concluída: {result}"
 
+    async def _handle_buscar(self) -> str:
+        if self.jobs_refresh_callback is None:
+            return "Busca automática de vagas não está conectada."
+
+        try:
+            result = await _maybe_await(self.jobs_refresh_callback)
+        except Exception as exc:  # noqa: BLE001
+            return f"Erro ao executar busca de vagas: {exc}"
+
+        if isinstance(result, dict):
+            encontradas = result.get(
+                "encontradas",
+                result.get("found", result.get("fetched", result.get("total", 0))),
+            )
+            enfileiradas = result.get(
+                "enfileiradas",
+                result.get(
+                    "enqueued", result.get("queued", result.get("actions_created", 0))
+                ),
+            )
+            bloqueadas_gate = result.get(
+                "bloqueadas_gate",
+                result.get("blocked_gate", result.get("gate_blocked", 0)),
+            )
+            abaixo_score = result.get(
+                "abaixo_score",
+                result.get("below_score", result.get("low_score", 0)),
+            )
+            return (
+                "Busca de vagas concluída: "
+                f"encontradas={encontradas}, "
+                f"enfileiradas={enfileiradas}, "
+                f"bloqueadas_gate={bloqueadas_gate}, "
+                f"abaixo_score={abaixo_score}"
+            )
+        if isinstance(result, str) and result.strip():
+            return result.strip()
+        if result is None:
+            return "Busca de vagas concluída."
+        return f"Busca de vagas concluída: {result}"
+
     async def _handle_atualizar(self) -> str:
         refresh_errors: list[str] = []
         for cb in self.refresh_callbacks:
             try:
                 await _maybe_await(cb)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 refresh_errors.append(str(exc))
 
         buffered = await self.bus.list_buffered_notifications()
@@ -378,7 +501,7 @@ class CommandRouter:
                 if item.action_short_id and item.action_short_id.strip()
             )
         )
-        batch_id: Optional[str] = None
+        batch_id: str | None = None
         if action_ids:
             batch_id = _extract_batch_id(await self.bus.create_batch(action_ids))
 
@@ -436,7 +559,7 @@ class CommandRouter:
                 res = await _maybe_await(self.dispatch_callback, action)
                 detail = f" ({res})" if isinstance(res, str) and res.strip() else ""
                 return f"- {sid}: despachada{detail}"
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 await self.bus.update_action_status(sid, "FAILED", error_msg=str(exc))
                 return f"- {sid}: erro ao despachar ({exc})"
 
@@ -480,7 +603,7 @@ class CommandRouter:
 
     async def _handle_ver(
         self, short_id: str
-    ) -> tuple[str, Optional[dict[str, Any]]]:
+    ) -> tuple[str, dict[str, Any] | None]:
         sid = short_id.strip().upper()
         action = await self.bus.get_action(sid)
         if action is None:
@@ -516,7 +639,7 @@ class CommandRouter:
 
     async def handle_message(
         self, chat_id: str | int, text: str
-    ) -> tuple[str, Optional[dict[str, Any]]]:
+    ) -> tuple[str, dict[str, Any] | None]:
         """Processa mensagem recebida do Telegram e retorna `(texto, reply_markup)`."""
         if not self.is_allowed(chat_id):
             return ("", None)
@@ -532,12 +655,16 @@ class CommandRouter:
             return (self._help_text(), None)
         if lower == "/status":
             return (await self._handle_status(), None)
+        if lower == "/detalhes":
+            return (await self._handle_detalhes(), None)
         if lower == "/fila":
             return (await self._handle_fila(), None)
         if lower == "/erros":
             return (await self._handle_erros(), None)
         if lower == "/email":
             return (await self._handle_email(), None)
+        if lower == "/buscar":
+            return (await self._handle_buscar(), None)
         if lower == "/atualizar" or normalized in _NATURAL_REFRESH_PHRASES:
             return (await self._handle_atualizar(), None)
 

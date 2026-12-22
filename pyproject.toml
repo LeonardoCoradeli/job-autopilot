@@ -27,6 +27,7 @@ dev = [
 [project.scripts]
 job-autopilot-bot = "job_autopilot.bridge.bot:main"
 job-autopilot-gmail = "job_autopilot.email.worker:main"
+job-autopilot-jobs = "job_autopilot.jobs.pipeline:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
