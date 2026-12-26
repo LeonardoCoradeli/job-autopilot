@@ -85,6 +85,13 @@ _RECRUITMENT_TERMS: tuple[re.Pattern[str], ...] = tuple(
         r"(?<![a-z0-9])admissao(?![a-z0-9])",
         r"(?<![a-z0-9])triagem(?![a-z0-9])",
         r"(?<![a-z0-9])alerta de vagas(?![a-z0-9])",
+        r"(?<![a-z0-9])bater um papo(?![a-z0-9])",
+        r"(?<![a-z0-9])vamos conversar(?![a-z0-9])",
+        r"(?<![a-z0-9])alinhamento(?![a-z0-9])",
+        r"(?<![a-z0-9])retorno sobre(?![a-z0-9])",
+        r"(?<![a-z0-9])gostamos do seu perfil(?![a-z0-9])",
+        r"(?<![a-z0-9])recebemos seu curriculo(?![a-z0-9])",
+        r"(?<![a-z0-9])oportunidade(?![a-z0-9])",
     )
 )
 
@@ -150,6 +157,8 @@ _ACTION_INVITE_PATTERNS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("link da entrevista", re.compile(r"(?<![a-z0-9])link da entrevista(?![a-z0-9])"), "ENTREVISTA"),
     ("interview invitation", re.compile(r"(?<![a-z0-9])interview invitation(?![a-z0-9])"), "ENTREVISTA"),
     ("schedule an interview", re.compile(r"(?<![a-z0-9])schedule (?:an|your) interview(?![a-z0-9])"), "ENTREVISTA"),
+    ("bater um papo", re.compile(r"(?<![a-z0-9])bater um papo(?![a-z0-9])"), "ENTREVISTA"),
+    ("vamos conversar", re.compile(r"(?<![a-z0-9])vamos conversar(?![a-z0-9])"), "ENTREVISTA"),
     ("envio de documentos", re.compile(r"(?<![a-z0-9])envio de documentos(?![a-z0-9])"), "PROPOSTA"),
     ("enviar documentos", re.compile(r"(?<![a-z0-9])enviar(?: os| seus)? documentos(?![a-z0-9])"), "PROPOSTA"),
     ("documentacao admissional", re.compile(r"(?<![a-z0-9])documentacao admissional(?![a-z0-9])"), "PROPOSTA"),
@@ -201,6 +210,9 @@ _ANALYSIS_STATUS_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("recebemos sua candidatura", re.compile(r"(?<![a-z0-9])recebemos sua candidatura(?![a-z0-9])")),
     ("candidatura recebida", re.compile(r"(?<![a-z0-9])candidatura recebida(?![a-z0-9])")),
     ("under review", re.compile(r"(?<![a-z0-9])under review(?![a-z0-9])")),
+    ("gostamos do seu perfil", re.compile(r"(?<![a-z0-9])gostamos do seu perfil(?![a-z0-9])")),
+    ("retorno sobre", re.compile(r"(?<![a-z0-9])retorno sobre(?![a-z0-9])")),
+    ("recebemos seu curriculo", re.compile(r"(?<![a-z0-9])recebemos seu curriculo(?![a-z0-9])")),
 )
 
 _JOB_ALERT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -597,6 +609,17 @@ def classify_email(
             summary=f"Alerta de vagas (sem cadastro automático): {msg.subject}",
             priority="low",
             matched_keywords=keywords,
+        )
+
+    if matched_vaga is not None:
+        return ClassificationResult(
+            kind="STATUS_UPDATE",
+            matched_vaga_id=matched_vaga_id,
+            matched_empresa=matched_empresa,
+            suggested_status="EM_ANALISE",
+            summary=f"Atualização (EM_ANALISE){empresa_label}: {msg.subject}",
+            priority="normal",
+            matched_keywords=["matched_vaga"],
         )
 
     return ClassificationResult(

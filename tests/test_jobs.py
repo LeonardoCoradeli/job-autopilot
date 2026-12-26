@@ -87,6 +87,29 @@ class TestMemPyMatchJson(unittest.TestCase):
         self.assertIn("Score de Aderência:", text_proc.stdout)
         self.assertIn("Matches Diretos:", text_proc.stdout)
 
+        cnh_text_proc = subprocess.run(
+            ["python3", "mem.py", "match", "Vaga Remota Python Docker"],
+            cwd=str(ORGANIZADOR_DIR),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cnh_text_proc.returncode, 0, msg=cnh_text_proc.stderr)
+        self.assertNotIn("ALERTA CNH", cnh_text_proc.stdout)
+
+        cnh_json_proc = subprocess.run(
+            ["python3", "mem.py", "match", "Vaga Remota Python Docker", "--json"],
+            cwd=str(ORGANIZADOR_DIR),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(cnh_json_proc.returncode, 0, msg=cnh_json_proc.stderr)
+        cnh_data = json.loads(cnh_json_proc.stdout)
+        self.assertFalse(
+            any("ALERTA CNH" in str(alert) for alert in cnh_data.get("alerts", []))
+        )
+
 
 class TestGatesAndCvStaging(unittest.TestCase):
     def test_location_gate(self) -> None:
@@ -161,6 +184,35 @@ class TestGatesAndCvStaging(unittest.TestCase):
         self.assertTrue(
             any("Angular" in reason for reason in angular_only.blocking_reasons)
         )
+
+    def test_english_post_and_senior_title_gates(self) -> None:
+        english_post = evaluate_gates(
+            "Founding Backend Engineer",
+            (
+                "We are looking for a remote engineer. Requirements: experience with "
+                "Python and distributed systems. Competitive salary and benefits. Apply now."
+            ),
+            "Remote",
+        )
+        self.assertFalse(english_post.passed)
+        self.assertEqual(english_post.language_status, "FAIL")
+
+        senior_only = evaluate_gates(
+            "Senior Backend Engineer",
+            "Vaga remota para atuar com Python, FastAPI e PostgreSQL.",
+            "Remoto",
+        )
+        self.assertFalse(senior_only.passed)
+        self.assertTrue(
+            any("Senioridade" in reason for reason in senior_only.blocking_reasons)
+        )
+
+        junior_ok = evaluate_gates(
+            "Desenvolvedor Júnior Remoto",
+            "Vaga remota para atuar com Python, FastAPI e PostgreSQL.",
+            "Remoto",
+        )
+        self.assertTrue(junior_ok.passed)
 
     def test_select_and_stage_cv_copies_and_renames(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -272,7 +324,7 @@ class TestJobsPipeline(unittest.IsolatedAsyncioTestCase):
                     "node typescript": [
                         {"url": seen_url, "title": "Já vista"},
                         {"url": url_blocked, "title": "Dev Angular Pleno"},
-                        {"url": url_low_score, "title": "Dev Go Sênior"},
+                        {"url": url_low_score, "title": "Dev Go"},
                         {"url": url_email, "title": "Dev C# Júnior"},
                         {"url": url_email + "/", "title": "Dev C# Júnior"},
                         {"url": url_portal, "title": "Dev Python Júnior"},
@@ -288,7 +340,7 @@ class TestJobsPipeline(unittest.IsolatedAsyncioTestCase):
                     },
                     url_low_score: {
                         "url": url_low_score,
-                        "title": "Dev Go Sênior",
+                        "title": "Dev Go",
                         "company": "LowScore Ltda",
                         "location": "Remoto",
                         "body": "Vaga remota Go + Kubernetes.",
@@ -311,7 +363,7 @@ class TestJobsPipeline(unittest.IsolatedAsyncioTestCase):
             )
 
             async def fake_matcher(job_text: str) -> dict[str, Any]:
-                if "LowScore" in job_text or "Go Sênior" in job_text:
+                if "LowScore" in job_text or "Dev Go" in job_text:
                     return {
                         "score": 25.0,
                         "direct_matches": [],

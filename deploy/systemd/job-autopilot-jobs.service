@@ -1,7 +1,7 @@
 [Unit]
 Description=Job Autopilot GitHub BR Search Pipeline
-After=network-online.target
-Wants=network-online.target
+After=job-autopilot-nats.service network-online.target
+Wants=job-autopilot-nats.service network-online.target
 
 [Service]
 Type=oneshot

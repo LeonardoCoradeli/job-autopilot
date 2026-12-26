@@ -47,6 +47,50 @@ _SPOKEN_ENGLISH_RE = re.compile(
     r"english\s+required\s+for\s+calls|advanced\s+spoken\s+english)\b"
 )
 
+_ENGLISH_JOB_MARKERS_RE: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"\b{re.escape(term)}\b")
+    for term in (
+        "we are",
+        "you will",
+        "requirements",
+        "responsibilities",
+        "experience with",
+        "looking for",
+        "apply",
+        "salary",
+        "benefits",
+        "engineer",
+        "developer",
+        "remote",
+    )
+)
+
+_PORTUGUESE_JOB_MARKERS_RE: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(rf"\b{re.escape(term)}\b")
+    for term in (
+        "vaga",
+        "requisitos",
+        "experiencia",
+        "beneficios",
+        "candidatar",
+        "desenvolvedor",
+        "remoto",
+        "trabalho",
+        "conhecimento",
+        "atuar",
+        "empresa",
+        "salario",
+    )
+)
+
+_SENIOR_TITLE_RE = re.compile(
+    r"\b(?:senior|sr\.?|staff|principal|tech\s+lead|founding\s+engineer|"
+    r"especialista|coordenador|gerente)\b"
+)
+_NON_SENIOR_TITLE_RE = re.compile(
+    r"\b(?:junior|jr\.?|pleno|mid|estagio|trainee)\b"
+)
+
 _MOTO_CNH_RE = re.compile(
     r"\b(?:moto\s+propria|entregador\s+(?:de\s+)?moto|"
     r"cnh\s+(?:categoria\s+)?a(?![\s/]*b|\s+ou\s+b)\b|"
@@ -120,11 +164,25 @@ def evaluate_gates(
         location_status = "WARN"
 
     # 2. Language Gate
-    if _SPOKEN_ENGLISH_RE.search(full_text):
+    spoken_english = bool(_SPOKEN_ENGLISH_RE.search(full_text))
+    english_hits = sum(
+        1 for pattern in _ENGLISH_JOB_MARKERS_RE if pattern.search(full_text)
+    )
+    portuguese_hits = sum(
+        1 for pattern in _PORTUGUESE_JOB_MARKERS_RE if pattern.search(full_text)
+    )
+    all_english_post = english_hits >= 4 and portuguese_hits == 0
+
+    if spoken_english or all_english_post:
         language_status = "FAIL"
-        blocking_reasons.append(
-            "Idioma incompatível: vaga exige inglês falado ou conversação ao vivo."
-        )
+        if spoken_english:
+            blocking_reasons.append(
+                "Idioma incompatível: vaga exige inglês falado ou conversação ao vivo."
+            )
+        if all_english_post:
+            blocking_reasons.append(
+                "Idioma incompatível: anúncio internacional 100% em inglês."
+            )
     else:
         language_status = "PASS"
 
@@ -148,6 +206,12 @@ def evaluate_gates(
         blocking_reasons.append("Stack vetada no título: SAP.")
     if _STACK_ALERT_PATTERNS[2][1].search(title_norm):
         blocking_reasons.append("Stack vetada no título: ServiceNow.")
+
+    # 5. Seniority Gate
+    if _SENIOR_TITLE_RE.search(title_norm) and not _NON_SENIOR_TITLE_RE.search(title_norm):
+        blocking_reasons.append(
+            "Senioridade incompatível: vaga exclusiva de nível Sênior/Liderança no título."
+        )
 
     return GateEvaluation(
         passed=len(blocking_reasons) == 0,

@@ -178,7 +178,7 @@ class CommandRouter:
         tg: TelegramClient | None = None,
         dispatch_callback: Callable[[PendingAction], Awaitable[Any] | Any] | None = None,
         refresh_callbacks: Sequence[Callable[[], Awaitable[Any] | Any]] | None = None,
-        email_refresh_callback: Callable[[], Awaitable[Any] | Any] | None = None,
+        email_refresh_callback: Callable[..., Awaitable[Any] | Any] | None = None,
         jobs_refresh_callback: Callable[[], Awaitable[Any] | Any] | None = None,
     ) -> None:
         self.bus = bus
@@ -206,7 +206,7 @@ class CommandRouter:
             "/buscar — Busca vagas diretas no GitHub BR\n"
             "/fila — Lista ações pendentes agrupadas por lote\n"
             "/atualizar — Verifica novidades agora e drena notificações (ignora silêncio)\n"
-            "/email — Varredura imediata de e-mails no Gmail\n"
+            "/email [dias] — Varredura imediata de e-mails no Gmail\n"
             "/erros — Lista itens na Dead-Letter Queue (DLQ)\n"
             "/reprocessar [id|todos] — Reprocessa mensagens da DLQ\n"
             "\n"
@@ -389,7 +389,18 @@ class CommandRouter:
             return f"Reprocessamento DLQ ({effective_target}): {len(result)} item(ns) reprocessado(s)."
         return f"Reprocessamento DLQ ({effective_target}): {result}"
 
-    async def _handle_email(self) -> str:
+    @staticmethod
+    def _accepts_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
+        try:
+            params = inspect.signature(fn).parameters.values()
+        except (TypeError, ValueError):
+            return False
+        return any(
+            p.name == kwarg or p.kind == inspect.Parameter.VAR_KEYWORD
+            for p in params
+        )
+
+    async def _handle_email(self, days: int | None = None) -> str:
         if self.email_refresh_callback is None:
             return (
                 "Triagem de e-mail sob demanda não configurada "
@@ -397,7 +408,13 @@ class CommandRouter:
             )
 
         try:
-            result = await _maybe_await(self.email_refresh_callback)
+            if days is not None and self._accepts_kwarg(self.email_refresh_callback, "days"):
+                try:
+                    result = await _maybe_await(self.email_refresh_callback, days=days)
+                except TypeError:
+                    result = await _maybe_await(self.email_refresh_callback)
+            else:
+                result = await _maybe_await(self.email_refresh_callback)
         except Exception as exc:  # noqa: BLE001
             return f"Erro ao executar triagem de e-mail: {exc}"
 
@@ -505,7 +522,12 @@ class CommandRouter:
         if action_ids:
             batch_id = _extract_batch_id(await self.bus.create_batch(action_ids))
 
-        digest_text = format_digest(buffered, batch_id=batch_id)
+        try:
+            digest_text = format_digest(buffered, batch_id=batch_id, html_mode=True)
+        except TypeError as exc:
+            if "html_mode" not in str(exc):
+                raise
+            digest_text = format_digest(buffered, batch_id=batch_id)
         await self.bus.remove_buffered_notifications([item.id for item in buffered])
         now_tz = datetime.now(ZoneInfo(self.settings.notify_tz)).isoformat()
         await self.bus.kv_put("vagas_state", "last_flush_at", now_tz)
@@ -661,8 +683,15 @@ class CommandRouter:
             return (await self._handle_fila(), None)
         if lower == "/erros":
             return (await self._handle_erros(), None)
-        if lower == "/email":
-            return (await self._handle_email(), None)
+        email_match = re.match(r"^/email(?:\s+(.*))?$", raw, flags=re.IGNORECASE)
+        if email_match:
+            raw_days = (email_match.group(1) or "").strip()
+            days: int | None = None
+            if raw_days:
+                if not raw_days.isdigit() or int(raw_days) < 1:
+                    return ("Uso: /email [dias] (ex.: /email 7).", None)
+                days = int(raw_days)
+            return (await self._handle_email(days=days), None)
         if lower == "/buscar":
             return (await self._handle_buscar(), None)
         if lower == "/atualizar" or normalized in _NATURAL_REFRESH_PHRASES:

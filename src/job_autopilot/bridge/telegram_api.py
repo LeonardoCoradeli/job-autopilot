@@ -42,7 +42,7 @@ def split_message(text: str, limit: int = 3800) -> list[str]:
 
 
 class TelegramClient:
-    """Cliente assíncrono para Telegram Bot API em texto puro (sem MarkdownV2)."""
+    """Cliente assíncrono para Telegram Bot API (texto puro ou parse_mode como HTML)."""
 
     def __init__(self, token: str, timeout: int = 40) -> None:
         self.token = token.strip()
@@ -128,8 +128,9 @@ class TelegramClient:
         chat_id: str | int,
         text: str,
         reply_markup: dict[str, Any] | None = None,
+        parse_mode: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Envia mensagem em texto puro (sem parse_mode), dividindo se exceder 3800 chars."""
+        """Envia mensagem via Telegram Bot API, dividindo se exceder 3800 chars."""
         chunks = split_message(text)
         responses: list[dict[str, Any]] = []
         last_idx = len(chunks) - 1
@@ -140,6 +141,8 @@ class TelegramClient:
                 "text": chunk,
                 "disable_web_page_preview": True,
             }
+            if parse_mode:
+                payload["parse_mode"] = parse_mode
             if reply_markup is not None and idx == last_idx:
                 payload["reply_markup"] = reply_markup
             res = await self._request("sendMessage", payload)

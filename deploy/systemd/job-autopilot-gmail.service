@@ -1,7 +1,8 @@
 [Unit]
 Description=Job Autopilot Gmail IMAP IDLE Worker
-After=network-online.target
-Wants=network-online.target
+After=job-autopilot-nats.service network-online.target
+Wants=job-autopilot-nats.service network-online.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple

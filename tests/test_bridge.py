@@ -28,17 +28,18 @@ SAO_PAULO = ZoneInfo("America/Sao_Paulo")
 class FakeTelegram:
     def __init__(self, should_fail: bool = False) -> None:
         self.should_fail = should_fail
-        self.sent: list[tuple[str | int, str, dict | None]] = []
+        self.sent: list[tuple[str | int, str, dict | None, str | None]] = []
 
     async def send_message(
         self,
         chat_id: str | int,
         text: str,
         reply_markup: dict | None = None,
+        parse_mode: str | None = None,
     ) -> list[dict]:
         if self.should_fail:
             raise RuntimeError("Telegram indisponível")
-        self.sent.append((chat_id, text, reply_markup))
+        self.sent.append((chat_id, text, reply_markup, parse_mode))
         return [{"message_id": len(self.sent)}]
 
 
@@ -162,15 +163,67 @@ class TestFlushDigest(unittest.IsolatedAsyncioTestCase):
 
         res = await flush_digest(self.bus, tg, self.settings, force=False, now=inside)  # type: ignore[arg-type]
         self.assertEqual(res["flushed"], 2)
-        self.assertEqual(res["batch_id"], "L1")
-        self.assertEqual(len(tg.sent), 1)
-        chat_id, text, _ = tg.sent[0]
-        self.assertEqual(chat_id, "-100999")
-        self.assertIn("Lote L1", text)
-        self.assertIn("[A1]", text)
-        self.assertIn("[A2]", text)
+        self.assertEqual(res["messages_sent"], 2)
+        self.assertEqual(res["batch_ids"], ["L1", "L2"])
+        self.assertEqual(len(tg.sent), 2)
+
+        chat_id_other, text_other, _, parse_mode_other = tg.sent[0]
+        chat_id_jobs, text_jobs, _, parse_mode_jobs = tg.sent[1]
+        self.assertEqual(chat_id_other, "-100999")
+        self.assertEqual(chat_id_jobs, "-100999")
+        self.assertEqual(parse_mode_other, "HTML")
+        self.assertEqual(parse_mode_jobs, "HTML")
+        self.assertIn("Lote L1", text_other)
+        self.assertIn("<b>A2</b>", text_other)
+        self.assertIn("Lote L2", text_jobs)
+        self.assertIn("<b>A1</b>", text_jobs)
         self.assertEqual(await self.bus.list_buffered_notifications(), [])
         self.assertIsNotNone(await self.bus.kv_get(BUCKET_STATE, "last_flush_at"))
+
+    async def test_flush_splits_five_jobs_into_l1_and_l2(self) -> None:
+        for idx in range(1, 6):
+            await self.bus.add_pending_action(
+                PendingAction(
+                    short_id="",
+                    source="github",
+                    channel="gh",
+                    target=f"backend-br/vagas#{idx}",
+                    company=f"Empresa {idx}",
+                    title=f"Dev Python {idx}",
+                )
+            )
+            await self.bus.enqueue_notification(
+                NotificationItem(
+                    id=f"job-{idx}",
+                    category="vaga",
+                    title=f"Dev Python {idx} @ Empresa {idx}",
+                    body="Remoto",
+                    action_short_id=f"A{idx}",
+                    created_at=f"2026-12-22T11:0{idx}:00+00:00",
+                )
+            )
+
+        tg = FakeTelegram()
+        inside = datetime(2026, 12, 22, 13, 0, tzinfo=SAO_PAULO)
+
+        res = await flush_digest(self.bus, tg, self.settings, force=False, now=inside)  # type: ignore[arg-type]
+        self.assertEqual(res["flushed"], 5)
+        self.assertEqual(res["batch_ids"], ["L1", "L2"])
+        self.assertEqual(len(tg.sent), 2)
+
+        chat_1, text_1, _, parse_mode_1 = tg.sent[0]
+        chat_2, text_2, _, parse_mode_2 = tg.sent[1]
+        self.assertEqual(chat_1, "-100999")
+        self.assertEqual(chat_2, "-100999")
+        self.assertEqual(parse_mode_1, "HTML")
+        self.assertEqual(parse_mode_2, "HTML")
+        self.assertIn("SIM L1", text_1)
+        self.assertIn("SIM L2", text_2)
+
+        l1_actions = await self.bus.list_actions(batch_id="L1")
+        l2_actions = await self.bus.list_actions(batch_id="L2")
+        self.assertEqual([a.short_id for a in l1_actions], ["A1", "A2", "A3"])
+        self.assertEqual([a.short_id for a in l2_actions], ["A4", "A5"])
 
     async def test_force_flushes_outside_window(self) -> None:
         await self._seed_actions_and_notifications()
@@ -179,8 +232,9 @@ class TestFlushDigest(unittest.IsolatedAsyncioTestCase):
 
         res = await flush_digest(self.bus, tg, self.settings, force=True, now=outside)  # type: ignore[arg-type]
         self.assertEqual(res["flushed"], 2)
-        self.assertEqual(res["batch_id"], "L1")
-        self.assertEqual(len(tg.sent), 1)
+        self.assertEqual(res["batch_ids"], ["L1", "L2"])
+        self.assertEqual(len(tg.sent), 2)
+        self.assertTrue(all(sent[3] == "HTML" for sent in tg.sent))
 
     async def test_send_exception_publishes_to_dlq(self) -> None:
         await self._seed_actions_and_notifications()
@@ -192,9 +246,9 @@ class TestFlushDigest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(res["dlq"])
 
         dlq_items = await self.bus.list_dlq()
-        self.assertEqual(len(dlq_items), 1)
-        self.assertEqual(dlq_items[0].subject, "vagas.notify.digest")
-        self.assertIn("Telegram indisponível", dlq_items[0].last_error)
+        self.assertEqual(len(dlq_items), 2)
+        self.assertTrue(all(item.subject == "vagas.notify.digest" for item in dlq_items))
+        self.assertTrue(all("Telegram indisponível" in item.last_error for item in dlq_items))
 
 
 class TestCommandRouter(unittest.IsolatedAsyncioTestCase):
@@ -301,7 +355,7 @@ class TestCommandRouter(unittest.IsolatedAsyncioTestCase):
         txt1, _ = await router.handle_message("1001", "/atualizar")
         refresh_cb.assert_awaited_once()
         self.assertIn("Lote L1", txt1)
-        self.assertIn("[A1]", txt1)
+        self.assertIn("<b>A1</b>", txt1)
         self.assertEqual(await self.bus.list_buffered_notifications(), [])
 
         await self.bus.enqueue_notification(

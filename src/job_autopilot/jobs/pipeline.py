@@ -499,6 +499,7 @@ class JobsPipeline:
                 )
 
                 url_hash = hashlib.sha1(norm_url.encode("utf-8")).hexdigest()[:12]
+                clean_alerts = [a.strip() for a in alerts if a and a.strip()]
                 body_lines = [
                     f"Canal: {channel} -> {target}" if target else f"Canal: {channel}"
                 ]
@@ -506,15 +507,16 @@ class JobsPipeline:
                     body_lines.append(f"Matches: {', '.join(matches[:6])}")
                 if gaps:
                     body_lines.append(f"Gaps: {', '.join(gaps[:4])}")
-                if alerts:
-                    body_lines.append(f"Alertas: {'; '.join(alerts)}")
-                body_lines.append(f"Link: {url}")
+                if clean_alerts:
+                    body_lines.append(f"Alertas: {'; '.join(clean_alerts)}")
+                if url:
+                    body_lines.append(f"Link: {url}")
 
                 await self.bus.enqueue_notification(
                     NotificationItem(
                         id=f"job_{url_hash}",
                         category="vaga",
-                        title=f"[{company}] {title} ({score:.0f}%)"[:200],
+                        title=f"{company} — {title} ({score:.0f}%)"[:200],
                         body="\n".join(body_lines),
                         priority="high" if score >= 80.0 else "normal",
                         action_short_id=saved.short_id,

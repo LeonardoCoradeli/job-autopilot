@@ -94,7 +94,7 @@ flowchart LR
 | `/fila` | Lista as ações pendentes (`A1..An`) e os lotes disponíveis (`L1..Ln`) aguardando decisão do usuário. |
 | `/atualizar` *(ou linguagem natural)* | Dispara análise, triagem (incluindo varredura do Gmail quando configurado) e drena imediatamente as notificações em buffer via `AgentProvider` / callbacks. |
 | `/buscar` *(opcional: queries)* | Executa busca imediata nos repositórios GitHub BR (`backend-br/vagas`, `frontendbr/vagas`, `react-brasil/vagas`, `dotnetdevbr/vagas`), aplica gates determinísticos + match e enfileira oportunidades compatíveis (`A1..An`). |
-| `/email` | Executa varredura imediata de e-mails no Gmail (`IMAP`) sob demanda, retornando resumo de processados, atualizações e lembretes (requer `GMAIL_USER` e `GMAIL_APP_PASSWORD`). |
+| `/email [dias]` | Executa varredura imediata de e-mails no Gmail (`IMAP`) sob demanda (opcionalmente informando a janela em dias, ex.: `/email 7`), retornando resumo de processados, atualizações e lembretes (requer `GMAIL_USER` e `GMAIL_APP_PASSWORD`). |
 | `/erros` | Lista os itens encaminhados para a Dead-Letter Queue (`VAGAS_DLQ`) com motivo da falha, contagem de tentativas e ID de rastreamento. |
 | `/reprocessar` | Reenfileira mensagens da `VAGAS_DLQ` de volta para o stream principal (`VAGAS_EVENTS`) para nova tentativa de processamento. |
 | `/detalhes <A1>` *(ou `VER A1`)* | Mostra os detalhes completos da ação `A1`: empresa, vaga, score/matches/gaps, alertas, canal de envio, PDF renomeado selecionado, rascunho de e-mail ou comentário de ping no GitHub e botões inline. |
@@ -186,15 +186,15 @@ make jobs-dry-run
 make run-jobs
 ```
 
-Para manter o bot Telegram, o worker Gmail e o timer diário de busca (09h e 18h) rodando em segundo plano no Linux mesmo após encerrar a sessão SSH/desktop:
+Para manter o container NATS JetStream no Podman (`job-autopilot-nats.service`), o bot Telegram, o worker Gmail e o timer diário de busca (09h e 18h) rodando em segundo plano no boot mesmo após encerrar a sessão SSH/desktop:
 
 ```bash
 ./deploy/install_systemd.sh
-systemctl --user enable --now job-autopilot-bot.service
-systemctl --user enable --now job-autopilot-gmail.service
-systemctl --user enable --now job-autopilot-jobs.timer
+systemctl --user enable --now podman.socket podman-restart.service job-autopilot-nats.service job-autopilot-bot.service job-autopilot-gmail.service job-autopilot-jobs.timer
 loginctl enable-linger "$USER"
 ```
+
+No Telegram, o comando `/email [dias]` permite disparar a triagem IMAP sob demanda para uma janela específica de dias, e os digests/buscas exibem as oportunidades em lotes de até 3 vagas formatadas em HTML.
 
 #### Preparação de Currículo (PDF Renomeado), Canais e Ping no GitHub
 

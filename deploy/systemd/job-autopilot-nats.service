@@ -1,0 +1,15 @@
+[Unit]
+Description=Job Autopilot NATS JetStream Container (Podman)
+After=podman.socket network-online.target
+Wants=podman.socket network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/home/coradeli/Documentos/job-autopilot
+ExecStart=/usr/bin/bash -lc '/usr/bin/podman start job-autopilot-nats || /usr/bin/docker compose up -d'
+ExecStartPost=/usr/bin/bash -lc 'for i in $(seq 1 20); do curl -sf http://127.0.0.1:8222/healthz >/dev/null && exit 0; sleep 1; done; exit 1'
+ExecStop=/usr/bin/podman stop -t 10 job-autopilot-nats
+
+[Install]
+WantedBy=default.target

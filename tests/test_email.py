@@ -324,6 +324,31 @@ class TestEmailParser(unittest.TestCase):
         self.assertEqual(res_ignore.kind, "IGNORE")
         self.assertIsNone(res_ignore.suggested_status)
 
+    def test_human_reply_from_active_company_is_not_ignored(self) -> None:
+        active_vagas = [
+            {
+                "id": 10,
+                "empresa": "Beta Tech",
+                "titulo": "Backend Python",
+                "status": "INSCRITO",
+            }
+        ]
+        msg = EmailMessageSummary(
+            message_id="<human-1@betatech.com>",
+            uid="2",
+            folder="INBOX",
+            sender="ana@betatech.com",
+            subject="Re: Beta Tech",
+            date_iso="2026-12-22T14:00:00+00:00",
+            body_text="Olá, gostaríamos de alinhar sobre a vaga",
+        )
+        res = classify_email(msg, active_vagas)
+        self.assertNotEqual(res.kind, "IGNORE")
+        self.assertIn(res.kind, ("STATUS_UPDATE", "ACTION_REQUIRED"))
+        self.assertEqual(res.matched_vaga_id, 10)
+        if res.kind == "STATUS_UPDATE":
+            self.assertEqual(res.suggested_status, "EM_ANALISE")
+
 
 class TestSyncBridge(unittest.IsolatedAsyncioTestCase):
     def test_load_active_vagas_from_temp_sqlite(self) -> None:
@@ -709,6 +734,27 @@ class TestRouterEmailCommand(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(markup)
         self.assertIn("não configurada", reply)
         self.assertIn("GMAIL_USER", reply)
+
+    async def test_email_command_passes_days_argument(self) -> None:
+        received_days: list[int] = []
+
+        async def email_cb(days: int = 2) -> dict[str, int]:
+            received_days.append(days)
+            return {"processed": 5, "status_updated": 2, "action_required": 1}
+
+        router = CommandRouter(
+            self.bus,
+            self.settings,
+            self.agent,
+            email_refresh_callback=email_cb,
+        )
+
+        reply, markup = await router.handle_message("1001", "/email 7")
+        self.assertIsNone(markup)
+        self.assertEqual(received_days, [7])
+        self.assertIn("processados=5", reply)
+        self.assertIn("atualizações=2", reply)
+        self.assertIn("lembretes=1", reply)
 
     async def test_cli_dry_run_uses_in_memory_bus_without_nats(self) -> None:
         import argparse

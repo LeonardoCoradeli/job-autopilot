@@ -171,6 +171,17 @@ async def _typing_loop(
             pass
 
 
+def _supports_kwarg(fn: Any, kwarg: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.name == kwarg or p.kind == inspect.Parameter.VAR_KEYWORD
+        for p in params
+    )
+
+
 async def _handle_update(
     update: dict[str, Any],
     router: CommandRouter,
@@ -186,11 +197,14 @@ async def _handle_update(
                 return
             logger.info("Mensagem recebida de %s: %s", chat_id, text[:80])
             lower = text.strip().lower()
-            if lower == "/email":
+            is_refresh_cmd = (
+                lower == "/atualizar" or "atualiz" in lower or "novidad" in lower
+            )
+            if lower.startswith("/email"):
                 await tg.send_message(chat_id, "Verificando e-mails no Gmail...")
             elif lower == "/buscar":
                 await tg.send_message(chat_id, "Buscando vagas diretas no GitHub BR...")
-            elif lower == "/atualizar" or "atualiz" in lower or "novidad" in lower:
+            elif is_refresh_cmd:
                 await tg.send_message(chat_id, "Verificando atualizações...")
 
             typing_stop = asyncio.Event()
@@ -210,7 +224,11 @@ async def _handle_update(
                     pass
 
             if reply_text:
-                await tg.send_message(chat_id, reply_text, reply_markup=reply_markup)
+                parse_mode = "HTML" if ("<b>" in reply_text and is_refresh_cmd) else None
+                send_kwargs: dict[str, Any] = {"reply_markup": reply_markup}
+                if _supports_kwarg(tg.send_message, "parse_mode"):
+                    send_kwargs["parse_mode"] = parse_mode
+                await tg.send_message(chat_id, reply_text, **send_kwargs)
             logger.info("Resposta enviada para %s", chat_id)
         return
 
@@ -246,15 +264,16 @@ async def run_bot(settings: Settings) -> None:
         logger.warning("Falha ao registrar menu de comandos do Telegram: %s", exc)
     agent = build_agent_provider(settings)
 
-    email_refresh_callback: Callable[[], Awaitable[dict[str, Any]]] | None = None
+    email_refresh_callback: Callable[..., Awaitable[dict[str, Any]]] | None = None
     jobs_refresh_callback: Callable[[], Awaitable[dict[str, Any]]] | None = None
-    refresh_callbacks: list[Callable[[], Awaitable[dict[str, Any]]]] = []
+    refresh_callbacks: list[Callable[..., Awaitable[dict[str, Any]]]] = []
     if settings.gmail_user.strip() and settings.gmail_app_password.strip():
         from job_autopilot.email.worker import GmailWatcher
 
-        async def _check_gmail() -> dict[str, Any]:
+        async def _check_gmail(days: int | None = None) -> dict[str, Any]:
             return await GmailWatcher(bus, settings).run_catchup_scan(
-                include_secondary=False
+                days=days,
+                include_secondary=True,
             )
 
         email_refresh_callback = _check_gmail
