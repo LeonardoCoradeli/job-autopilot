@@ -14,12 +14,15 @@ from zoneinfo import ZoneInfo
 from job_autopilot.agent.provider import AgentProvider
 from job_autopilot.bridge.digest import _extract_batch_id, format_digest
 from job_autopilot.bridge.formatting import (
+    clean_job_title,
     code,
     esc,
     link,
     markdown_to_telegram_html,
+    natural_id_key,
     quote,
     quote_plain,
+    score_badge,
 )
 from job_autopilot.bridge.telegram_api import TelegramClient
 from job_autopilot.config import Settings
@@ -38,6 +41,20 @@ _NATURAL_REFRESH_PHRASES = frozenset(
 )
 
 _ACTIVE_QUEUE_STATUSES = ("PENDING_APPROVAL", "REMINDER_ONLY")
+
+_STATUS_LABELS: dict[str, str] = {
+    "PENDING_APPROVAL": "🟡 Aguardando",
+    "REMINDER_ONLY": "🔔 Lembrete",
+    "APPROVED": "✅ Aprovada",
+    "SKIPPED": "⏭ Pulada",
+}
+
+_CHANNEL_SHORT: dict[str, str] = {
+    "email_and_github_comment": "✉️ E-mail + Ping",
+    "github_comment": "💬 GitHub",
+    "manual_portal": "🌐 Portal",
+    "email": "✉️ E-mail",
+}
 
 _FUNNEL_STATUS_ICONS: dict[str, str] = {
     "PROPOSTA": "🟢",
@@ -96,18 +113,41 @@ def _get_field(obj: Any, *names: str, default: Any = "") -> Any:
 
 
 def _format_action_line(action: Any) -> str:
-    sid = str(_get_field(action, "short_id", "id", default="?"))
-    status = str(_get_field(action, "status", default="?"))
-    title = str(_get_field(action, "title", "role", "job_title", default="Sem título"))
-    company = str(_get_field(action, "company", "company_name", default=""))
-    score = _get_field(action, "score", "match_score", default=None)
-    parts = [f"🔹 <b>[{esc(sid)}]</b> {esc(title)}"]
-    if company:
-        parts.append(f"@ <b>{esc(company)}</b>")
-    if score is not None:
-        parts.append(f"(score {esc(str(score))})")
-    parts.append(f"— <i>{esc(status)}</i>")
-    return " ".join(parts)
+    sid = str(_get_field(action, "short_id", "id", default="?")).strip()
+    status = str(_get_field(action, "status", default="?")).strip()
+    title = str(_get_field(action, "title", "role", "job_title", default="Sem título")).strip()
+    company = str(_get_field(action, "company", "company_name", default="")).strip()
+    raw_score = _get_field(action, "score", "match_score", default=None)
+    channel = str(_get_field(action, "channel", default="")).strip()
+    url = str(_get_field(action, "url", "job_url", "link", default="")).strip()
+
+    score_val: float | None = None
+    if raw_score is not None:
+        try:
+            score_val = float(raw_score)
+        except (TypeError, ValueError):
+            score_val = None
+
+    badge = score_badge(score_val)
+    line1_parts = [
+        f"🔹 <b>[{esc(sid)}]</b> <b>{esc(company)}</b>"
+        if company
+        else f"🔹 <b>[{esc(sid)}]</b>"
+    ]
+    if badge:
+        line1_parts.append(badge)
+    line1 = " · ".join(line1_parts)
+
+    line2 = f"<i>{esc(clean_job_title(title, company))}</i>"
+
+    channel_label = _CHANNEL_SHORT.get(channel, esc(channel)) if channel else ""
+    status_label = _STATUS_LABELS.get(status, esc(status))
+    line3_parts = [part for part in (channel_label, status_label) if part]
+    if url.startswith(("http://", "https://")):
+        line3_parts.append(link(url, "Abrir"))
+    line3 = " · ".join(line3_parts)
+
+    return f"{line1}\n{line2}\n{line3}"
 
 
 def _format_action_details(action: Any) -> str:
@@ -436,15 +476,33 @@ class CommandRouter:
             grouped.setdefault(str(batch_key), []).append(action)
 
         lines = [f"<b>📋 Fila pendente ({len(actions)}):</b>"]
-        for batch_key, items in grouped.items():
-            lines.append("")
-            lines.append(
-                f"<b>📦 Lote {esc(batch_key)}:</b>"
-                if batch_key != "Sem lote"
-                else "<b>📦 Sem lote:</b>"
+        for batch_key in sorted(grouped.keys(), key=natural_id_key):
+            items = sorted(
+                grouped[batch_key],
+                key=lambda a: natural_id_key(
+                    str(_get_field(a, "short_id", "id", default=""))
+                ),
             )
-            for item in items:
-                lines.append(_format_action_line(item))
+            lines.append("")
+            if batch_key != "Sem lote":
+                lines.append(
+                    f"📦 <b>Lote {esc(batch_key)}</b> · <i>{len(items)} vaga(s)</i>"
+                )
+            else:
+                lines.append(f"📦 <b>Sem lote</b> · <i>{len(items)} vaga(s)</i>")
+
+            cards_html = "\n\n".join(_format_action_line(item) for item in items)
+            lines.append(quote(cards_html, expandable=len(items) > 5))
+
+            if batch_key != "Sem lote":
+                first_sid = str(
+                    _get_field(items[0], "short_id", "id", default="")
+                ).strip()
+                lines.append(
+                    f"👉 {code(f'SIM {batch_key}')} · "
+                    f"{code(f'VER {first_sid}')} · "
+                    f"{code(f'PULAR {batch_key}')}"
+                )
         return "\n".join(lines)
 
     async def _handle_erros(self) -> str:

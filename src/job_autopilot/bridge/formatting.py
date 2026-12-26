@@ -18,15 +18,23 @@ _STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
 _SPOILER_RE = re.compile(r"\|\|(?=\S)(.+?)(?<=\S)\|\|")
 _ITALIC_UNDER_RE = re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)")
 _ITALIC_STAR_RE = re.compile(r"(?<![\w*])\*(?![\s*])(.+?)(?<![\s*])\*(?![\w*])")
+_LEADING_MODALITY_RE = re.compile(
+    r"^\[\s*(?:100%\s*)?(?:remoto|remote|h[íi]brido|presencial|home\s*office|trabalho\s*remoto)(?:\s*[/\-|,]\s*[^\[\]]*)?\s*\]\s*",
+    re.IGNORECASE,
+)
+_NATURAL_ID_RE = re.compile(r"^([A-Za-z]+)[-_]?(\d+)$")
 
 __all__ = [
+    "clean_job_title",
     "code",
     "esc",
     "esc_attr",
     "link",
     "markdown_to_telegram_html",
+    "natural_id_key",
     "quote",
     "quote_plain",
+    "score_badge",
     "spoiler",
 ]
 
@@ -151,3 +159,60 @@ def markdown_to_telegram_html(text: str) -> str:
         out = out.replace(token, rendered_html)
 
     return out
+
+
+def clean_job_title(title: str, company: str = "") -> str:
+    """Remove prefixos redundantes de modalidade e duplicações do nome da empresa."""
+    original = (title or "").strip()
+    if not original:
+        return ""
+
+    cleaned = original
+    comp = (company or "").strip()
+    comp_prefix_re = (
+        re.compile(rf"^\[\s*{re.escape(comp)}\s*\]\s*", re.IGNORECASE)
+        if comp
+        else None
+    )
+
+    while True:
+        prev = cleaned
+        cleaned = _LEADING_MODALITY_RE.sub("", cleaned).strip()
+        if comp_prefix_re is not None:
+            cleaned = comp_prefix_re.sub("", cleaned).strip()
+        if cleaned == prev:
+            break
+
+    if comp:
+        comp_suffix_re = re.compile(
+            rf"(?:\s+na\s+|\s+[-–—]\s*|\s*[-–—]\s+|\s*\|\s*|\s*@\s*){re.escape(comp)}\s*$",
+            re.IGNORECASE,
+        )
+        cleaned = comp_suffix_re.sub("", cleaned).strip()
+
+    return cleaned or original
+
+
+def score_badge(score: float | None) -> str:
+    """Formata score numérico como badge Telegram HTML (`🔥 <b>90%</b>`, `✅`, `🟡`)."""
+    if score is None:
+        return ""
+    val = float(score)
+    pct = f"{round(val)}%" if val.is_integer() else f"{val:.0f}%"
+    if val >= 85:
+        return f"🔥 <b>{pct}</b>"
+    if val >= 70:
+        return f"✅ <b>{pct}</b>"
+    return f"🟡 <b>{pct}</b>"
+
+
+def natural_id_key(short_id: str) -> tuple[str, int, str]:
+    """Chave de ordenação natural para IDs como `A12`, `L2` e `'Sem lote'` por último."""
+    raw = str(short_id or "").strip()
+    if not raw or raw.lower() == "sem lote":
+        return ("~", 999999, raw or "Sem lote")
+    match = _NATURAL_ID_RE.fullmatch(raw)
+    if match:
+        prefix, num_str = match.groups()
+        return (prefix.upper(), int(num_str), raw)
+    return (raw.upper(), 999999, raw)

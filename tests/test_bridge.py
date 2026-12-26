@@ -315,7 +315,7 @@ class TestCommandRouter(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("pending_actions: 3", status_txt)
 
         fila_txt, _ = await self.router.handle_message("1001", "/fila")
-        self.assertIn("Lote L1:", fila_txt)
+        self.assertIn("Lote L1", fila_txt)
         self.assertIn("[A1]", fila_txt)
         self.assertIn("[A3]", fila_txt)
 
@@ -673,6 +673,61 @@ class TestRouterHtmlFormatting(unittest.IsolatedAsyncioTestCase):
         txt, markup = await router.handle_message("1001", "Me dá um resumo")
         self.assertIsNone(markup)
         self.assertEqual(txt, "<b>Resumo</b> e <code>seen_email</code>")
+
+    async def test_fila_orders_numerically_and_formats_blockquote(self) -> None:
+        from job_autopilot.bridge.formatting import clean_job_title, natural_id_key
+
+        self.assertEqual(
+            clean_job_title("[Remoto] [hsnlabs] Dev Python na hsnlabs", "hsnlabs"),
+            "Dev Python",
+        )
+        self.assertEqual(
+            sorted(["A10", "A2", "A1", "A11"], key=natural_id_key),
+            ["A1", "A2", "A10", "A11"],
+        )
+
+        for idx in range(1, 11):
+            await self.bus.add_pending_action(
+                PendingAction(
+                    short_id="",
+                    source="github_br",
+                    channel="github_comment",
+                    target=f"https://github.com/backend-br/vagas/issues/{idx}",
+                    company=f"Emp{idx}",
+                    title=f"[Remoto] Dev Jr - Emp{idx}",
+                    score=80.0,
+                    url=f"https://github.com/backend-br/vagas/issues/{idx}",
+                )
+            )
+        await self.bus.create_batch([f"A{i}" for i in range(1, 11)])
+
+        fila_txt, _ = await self.router.handle_message("1001", "/fila")
+        self.assertIn("Lote L1", fila_txt)
+        self.assertIn("<blockquote expandable>", fila_txt)
+        self.assertIn("🟡 Aguardando", fila_txt)
+        self.assertLess(fila_txt.index("[A2]"), fila_txt.index("[A10]"))
+
+    def test_digest_merges_channel_and_link_without_duplicate_urls(self) -> None:
+        from job_autopilot.bridge.digest import format_digest
+        from job_autopilot.messaging import NotificationItem
+
+        item = NotificationItem(
+            id="j1",
+            category="vaga",
+            title="hsnlabs — [Remoto] Estágio em IA na hsnlabs (91%)",
+            body=(
+                "Canal: github_comment -> https://github.com/backend-br/vagas/issues/12508\n"
+                "Matches: Python, FastAPI\n"
+                "Gaps: LangChain\n"
+                "Link: https://github.com/backend-br/vagas/issues/12508"
+            ),
+            action_short_id="A11",
+        )
+        rendered = format_digest([item], batch_id="L1", html_mode=True)
+        self.assertEqual(rendered.count("https://github.com/backend-br/vagas/issues/12508"), 1)
+        self.assertIn("🔥 <b>91%</b>", rendered)
+        self.assertIn("<i>Estágio em IA</i>", rendered)
+        self.assertNotIn("━━", rendered)
 
 
 if __name__ == "__main__":

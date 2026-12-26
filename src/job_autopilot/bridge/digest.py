@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from job_autopilot.bridge.formatting import code, esc, link, quote
+from job_autopilot.bridge.formatting import (
+    clean_job_title,
+    code,
+    esc,
+    link,
+    quote,
+    score_badge,
+)
 from job_autopilot.bridge.telegram_api import TelegramClient
 from job_autopilot.config import Settings
 from job_autopilot.messaging import BaseEventBus, NotificationItem
 
 MAX_JOBS_PER_BATCH = 3
+
+_JOB_TITLE_RE = re.compile(r"^(.+?)\s+—\s+(.+?)\s+\((\d+(?:\.\d+)?)%\)$")
 
 _CATEGORY_ORDER = ("email", "vaga", "lembrete", "sistema")
 _CATEGORY_LABELS = {
@@ -68,7 +78,7 @@ def is_within_notify_window(
     return current_time >= start_t or current_time < end_t
 
 
-def _format_channel_html(raw_value: str) -> str:
+def _format_channel_html(raw_value: str, extra_url: str = "") -> str:
     if "->" in raw_value:
         chan_part, target_part = raw_value.split("->", 1)
         chan_key = chan_part.strip()
@@ -78,50 +88,53 @@ def _format_channel_html(raw_value: str) -> str:
         target_val = ""
 
     chan_label = _CHANNEL_LABELS.get(chan_key, esc(chan_key))
-    if not target_val:
-        return f"<b>Canal:</b> {chan_label}"
+    clean_extra = extra_url.strip()
 
     if target_val.startswith(("http://", "https://")):
-        lower_url = target_val.lower()
-        link_label = "issue" if ("github.com" in lower_url or "/issues/" in lower_url) else "abrir"
-        return f"<b>Canal:</b> {chan_label} ({link(target_val, link_label)})"
+        effective_url = (
+            clean_extra if clean_extra.startswith(("http://", "https://")) else target_val
+        )
+        return f"{chan_label} · 🔗 {link(effective_url, 'Abrir vaga')}"
+
     if "@" in target_val:
-        return f"<b>Canal:</b> {chan_label} ({code(target_val)})"
-    return f"<b>Canal:</b> {chan_label} ({esc(target_val)})"
+        base = f"{chan_label} ({code(target_val)})"
+    elif target_val:
+        base = f"{chan_label} ({esc(target_val)})"
+    else:
+        base = chan_label
+
+    if clean_extra:
+        if clean_extra.startswith(("http://", "https://")):
+            return f"{base} · 🔗 {link(clean_extra, 'Abrir vaga')}"
+        return f"{base} · 🔗 {esc(clean_extra)}"
+    return base
 
 
-def _format_body_line_html(raw_line: str) -> str | None:
-    stripped = raw_line.strip()
-    if not stripped:
-        return None
-
-    if stripped.startswith("Canal:"):
-        return _format_channel_html(stripped[len("Canal:") :].strip())
-
-    if stripped.startswith("Link:"):
-        raw_url = stripped[len("Link:") :].strip()
-        if not raw_url:
-            return None
-        if raw_url.startswith(("http://", "https://")):
-            return f"🔗 {link(raw_url, 'Abrir vaga')}"
-        return f"🔗 <b>Link:</b> {esc(raw_url)}"
-
+def _format_quote_line_html(stripped: str) -> str | None:
     if stripped.startswith("Matches:"):
         val = stripped[len("Matches:") :].strip()
-        return f"✅ <b>Matches:</b> {esc(val)}" if val else None
+        return f"✅ {esc(val)}" if val else None
 
     if stripped.startswith("Gaps:"):
         val = stripped[len("Gaps:") :].strip()
-        return f"⚠️ <b>Gaps:</b> {esc(val)}" if val else None
+        return f"⚠️ Gap: {esc(val)}" if val else None
 
     if stripped.startswith("Alertas:"):
         val = stripped[len("Alertas:") :].strip()
-        return f"🚨 <b>Alertas:</b> {esc(val)}" if val else None
+        return f"🚨 {esc(val)}" if val else None
 
-    return esc(stripped)
+    return None
 
 
 def _format_card_body_html(body: str) -> list[str]:
+    raw_lines = [line.strip() for line in body.splitlines() if line.strip()]
+    has_canal = any(line.startswith("Canal:") for line in raw_lines)
+    link_url = ""
+    for line in raw_lines:
+        if line.startswith("Link:"):
+            link_url = line[len("Link:") :].strip()
+            break
+
     rendered: list[str] = []
     quote_lines: list[str] = []
 
@@ -130,20 +143,34 @@ def _format_card_body_html(body: str) -> list[str]:
             rendered.append(quote("\n".join(quote_lines)))
             quote_lines.clear()
 
-    for body_line in body.splitlines():
-        stripped = body_line.strip()
-        if not stripped:
-            continue
+    for stripped in raw_lines:
         if stripped.startswith(("Matches:", "Gaps:", "Alertas:")):
-            formatted_line = _format_body_line_html(stripped)
-            if formatted_line:
-                quote_lines.append(formatted_line)
+            formatted_q = _format_quote_line_html(stripped)
+            if formatted_q:
+                quote_lines.append(formatted_q)
             continue
 
         _flush_quote()
-        formatted_line = _format_body_line_html(stripped)
-        if formatted_line:
-            rendered.append(formatted_line)
+        if stripped.startswith("Canal:"):
+            rendered.append(
+                _format_channel_html(
+                    stripped[len("Canal:") :].strip(), extra_url=link_url
+                )
+            )
+            continue
+
+        if stripped.startswith("Link:"):
+            if has_canal:
+                continue
+            raw_url = stripped[len("Link:") :].strip()
+            if raw_url:
+                if raw_url.startswith(("http://", "https://")):
+                    rendered.append(f"🔗 {link(raw_url, 'Abrir vaga')}")
+                else:
+                    rendered.append(f"🔗 <b>Link:</b> {esc(raw_url)}")
+            continue
+
+        rendered.append(esc(stripped))
 
     _flush_quote()
     return rendered
@@ -215,8 +242,14 @@ def format_digest(
     if not html_mode:
         return _format_digest_plain(items, ordered_categories, grouped, batch_id=batch_id)
 
+    all_jobs = all((item.category or "").strip().lower() == "vaga" for item in items)
+    if all_jobs:
+        unit = "vaga" if len(items) == 1 else "vagas"
+    else:
+        unit = "atualização" if len(items) == 1 else "atualizações"
+
     header = (
-        f"📦 <b>Lote {esc(batch_id)} — Atualizações ({len(items)})</b>"
+        f"📦 <b>Lote {esc(batch_id)}</b> · <i>{len(items)} {unit}</i>"
         if batch_id
         else f"🔔 <b>Atualizações ({len(items)})</b>"
     )
@@ -237,14 +270,25 @@ def format_digest(
 
         for item in grouped[cat]:
             if card_rendered:
-                lines.append("━━━━━━━━━━━━━━━━━━")
+                lines.append("")
 
             sid = (item.action_short_id or "").strip()
             if sid and sid not in seen_ids:
                 seen_ids.add(sid)
                 action_ids.append(sid)
 
-            if sid:
+            title_match = _JOB_TITLE_RE.match((item.title or "").strip())
+            if title_match:
+                company, raw_role, score_val = title_match.groups()
+                badge = score_badge(float(score_val))
+                if sid:
+                    lines.append(
+                        f"🔹 <b>{esc(sid)}</b> · <b>{esc(company)}</b> · {badge}"
+                    )
+                else:
+                    lines.append(f"🔹 <b>{esc(company)}</b> · {badge}")
+                lines.append(f"<i>{esc(clean_job_title(raw_role, company))}</i>")
+            elif sid:
                 lines.append(f"🔹 <b>{esc(sid)}</b> — <b>{esc(item.title)}</b>")
             else:
                 lines.append(f"• <b>{esc(item.title)}</b>")
