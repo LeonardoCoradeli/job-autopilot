@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import html
 from datetime import datetime, time
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from job_autopilot.bridge.formatting import code, esc, link, quote
 from job_autopilot.bridge.telegram_api import TelegramClient
 from job_autopilot.config import Settings
 from job_autopilot.messaging import BaseEventBus, NotificationItem
@@ -30,11 +30,7 @@ _CHANNEL_LABELS: dict[str, str] = {
 
 def escape_html(text: str) -> str:
     """Escapa caracteres especiais HTML para envio seguro com parse_mode='HTML'."""
-    return html.escape(str(text or ""), quote=False)
-
-
-def _escape_href(url: str) -> str:
-    return html.escape(str(url or "").strip(), quote=True)
+    return esc(text)
 
 
 def _parse_hhmm(value: str) -> time:
@@ -81,17 +77,17 @@ def _format_channel_html(raw_value: str) -> str:
         chan_key = raw_value.strip()
         target_val = ""
 
-    chan_label = _CHANNEL_LABELS.get(chan_key, escape_html(chan_key))
+    chan_label = _CHANNEL_LABELS.get(chan_key, esc(chan_key))
     if not target_val:
         return f"<b>Canal:</b> {chan_label}"
 
     if target_val.startswith(("http://", "https://")):
         lower_url = target_val.lower()
         link_label = "issue" if ("github.com" in lower_url or "/issues/" in lower_url) else "abrir"
-        return f'<b>Canal:</b> {chan_label} (<a href="{_escape_href(target_val)}">{link_label}</a>)'
+        return f"<b>Canal:</b> {chan_label} ({link(target_val, link_label)})"
     if "@" in target_val:
-        return f"<b>Canal:</b> {chan_label} (<code>{escape_html(target_val)}</code>)"
-    return f"<b>Canal:</b> {chan_label} ({escape_html(target_val)})"
+        return f"<b>Canal:</b> {chan_label} ({code(target_val)})"
+    return f"<b>Canal:</b> {chan_label} ({esc(target_val)})"
 
 
 def _format_body_line_html(raw_line: str) -> str | None:
@@ -107,22 +103,50 @@ def _format_body_line_html(raw_line: str) -> str | None:
         if not raw_url:
             return None
         if raw_url.startswith(("http://", "https://")):
-            return f'🔗 <a href="{_escape_href(raw_url)}">Abrir vaga</a>'
-        return f"🔗 <b>Link:</b> {escape_html(raw_url)}"
+            return f"🔗 {link(raw_url, 'Abrir vaga')}"
+        return f"🔗 <b>Link:</b> {esc(raw_url)}"
 
     if stripped.startswith("Matches:"):
         val = stripped[len("Matches:") :].strip()
-        return f"✅ <b>Matches:</b> {escape_html(val)}" if val else None
+        return f"✅ <b>Matches:</b> {esc(val)}" if val else None
 
     if stripped.startswith("Gaps:"):
         val = stripped[len("Gaps:") :].strip()
-        return f"⚠️ <b>Gaps:</b> {escape_html(val)}" if val else None
+        return f"⚠️ <b>Gaps:</b> {esc(val)}" if val else None
 
     if stripped.startswith("Alertas:"):
         val = stripped[len("Alertas:") :].strip()
-        return f"🚨 <b>Alertas:</b> {escape_html(val)}" if val else None
+        return f"🚨 <b>Alertas:</b> {esc(val)}" if val else None
 
-    return escape_html(stripped)
+    return esc(stripped)
+
+
+def _format_card_body_html(body: str) -> list[str]:
+    rendered: list[str] = []
+    quote_lines: list[str] = []
+
+    def _flush_quote() -> None:
+        if quote_lines:
+            rendered.append(quote("\n".join(quote_lines)))
+            quote_lines.clear()
+
+    for body_line in body.splitlines():
+        stripped = body_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith(("Matches:", "Gaps:", "Alertas:")):
+            formatted_line = _format_body_line_html(stripped)
+            if formatted_line:
+                quote_lines.append(formatted_line)
+            continue
+
+        _flush_quote()
+        formatted_line = _format_body_line_html(stripped)
+        if formatted_line:
+            rendered.append(formatted_line)
+
+    _flush_quote()
+    return rendered
 
 
 def _format_digest_plain(
@@ -192,7 +216,7 @@ def format_digest(
         return _format_digest_plain(items, ordered_categories, grouped, batch_id=batch_id)
 
     header = (
-        f"📦 <b>Lote {escape_html(batch_id)} — Atualizações ({len(items)})</b>"
+        f"📦 <b>Lote {esc(batch_id)} — Atualizações ({len(items)})</b>"
         if batch_id
         else f"🔔 <b>Atualizações ({len(items)})</b>"
     )
@@ -208,7 +232,7 @@ def format_digest(
             label = _CATEGORY_LABELS.get(cat, cat.capitalize())
             if card_rendered:
                 lines.append("")
-            lines.append(f"<b>[{escape_html(label)}]</b>")
+            lines.append(f"<b>[{esc(label)}]</b>")
             card_rendered = False
 
         for item in grouped[cat]:
@@ -221,18 +245,13 @@ def format_digest(
                 action_ids.append(sid)
 
             if sid:
-                lines.append(
-                    f"🔹 <b>{escape_html(sid)}</b> — <b>{escape_html(item.title)}</b>"
-                )
+                lines.append(f"🔹 <b>{esc(sid)}</b> — <b>{esc(item.title)}</b>")
             else:
-                lines.append(f"• <b>{escape_html(item.title)}</b>")
+                lines.append(f"• <b>{esc(item.title)}</b>")
 
             body = (item.body or "").strip()
             if body:
-                for body_line in body.splitlines():
-                    formatted_line = _format_body_line_html(body_line)
-                    if formatted_line:
-                        lines.append(formatted_line)
+                lines.extend(_format_card_body_html(body))
 
             card_rendered = True
 
@@ -241,10 +260,10 @@ def format_digest(
         first_id = action_ids[0]
         lines.append("")
         lines.append(
-            f"👉 <code>SIM {escape_html(batch_id)}</code> · "
-            f"<code>SIM {escape_html(sample)}</code> · "
-            f"<code>VER {escape_html(first_id)}</code> · "
-            f"<code>PULAR {escape_html(batch_id)}</code>"
+            f"👉 {code(f'SIM {batch_id}')} · "
+            f"{code(f'SIM {sample}')} · "
+            f"{code(f'VER {first_id}')} · "
+            f"{code(f'PULAR {batch_id}')}"
         )
 
     return "\n".join(lines).strip()

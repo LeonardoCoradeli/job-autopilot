@@ -13,6 +13,14 @@ from zoneinfo import ZoneInfo
 
 from job_autopilot.agent.provider import AgentProvider
 from job_autopilot.bridge.digest import _extract_batch_id, format_digest
+from job_autopilot.bridge.formatting import (
+    code,
+    esc,
+    link,
+    markdown_to_telegram_html,
+    quote,
+    quote_plain,
+)
 from job_autopilot.bridge.telegram_api import TelegramClient
 from job_autopilot.config import Settings
 from job_autopilot.messaging import BaseEventBus, PendingAction
@@ -30,6 +38,20 @@ _NATURAL_REFRESH_PHRASES = frozenset(
 )
 
 _ACTIVE_QUEUE_STATUSES = ("PENDING_APPROVAL", "REMINDER_ONLY")
+
+_FUNNEL_STATUS_ICONS: dict[str, str] = {
+    "PROPOSTA": "🟢",
+    "ENTREVISTA": "🟣",
+    "EM_ANALISE": "🟡",
+    "INSCRITO": "🔵",
+    "REJEITADO": "🔴",
+    "ENCERRADA": "⚫",
+    "DESCARTADA": "⚪",
+}
+
+_FUNNEL_LINE_RE = re.compile(
+    r"^#(\d+)\s+\[([^\]]+)\]\s+(.+?)\s+—\s+(.+)\s+\(([^()|]+)\s+\|\s+(.+)\)$"
+)
 
 
 def _normalize_phrase(text: str) -> str:
@@ -74,17 +96,17 @@ def _get_field(obj: Any, *names: str, default: Any = "") -> Any:
 
 
 def _format_action_line(action: Any) -> str:
-    sid = _get_field(action, "short_id", "id", default="?")
-    status = _get_field(action, "status", default="?")
-    title = _get_field(action, "title", "role", "job_title", default="Sem título")
-    company = _get_field(action, "company", "company_name", default="")
+    sid = str(_get_field(action, "short_id", "id", default="?"))
+    status = str(_get_field(action, "status", default="?"))
+    title = str(_get_field(action, "title", "role", "job_title", default="Sem título"))
+    company = str(_get_field(action, "company", "company_name", default=""))
     score = _get_field(action, "score", "match_score", default=None)
-    parts = [f"[{sid}] {title}"]
+    parts = [f"🔹 <b>[{esc(sid)}]</b> {esc(title)}"]
     if company:
-        parts.append(f"@ {company}")
+        parts.append(f"@ <b>{esc(company)}</b>")
     if score is not None:
-        parts.append(f"(score {score})")
-    parts.append(f"— {status}")
+        parts.append(f"(score {esc(str(score))})")
+    parts.append(f"— <i>{esc(status)}</i>")
     return " ".join(parts)
 
 
@@ -114,55 +136,71 @@ def _format_action_details(action: Any) -> str:
     created_at = _get_field(action, "created_at", default="")
     payload = _get_field(action, "payload", default=None)
 
-    lines = [f"Ação {sid} ({status})"]
-    lines.append(f"Título: {title}")
+    lines = [f"<b>🔎 Ação {esc(str(sid))}</b> (<i>{esc(str(status))}</i>)"]
+    lines.append(f"📌 <b>{esc(str(title))}</b>")
     if company:
-        lines.append(f"Empresa: {company}")
+        lines.append(f"🏢 <b>Empresa:</b> {esc(str(company))}")
     if source or channel:
-        lines.append(f"Origem/Canal: {' / '.join(p for p in (source, channel) if p)}")
+        origin = " / ".join(str(p) for p in (source, channel) if p)
+        lines.append(f"📡 <b>Origem/Canal:</b> {esc(origin)}")
     if target:
-        lines.append(f"Destino: {target}")
+        raw_target = str(target).strip()
+        if raw_target.startswith(("http://", "https://")):
+            lines.append(f"🎯 <b>Destino:</b> {link(raw_target, raw_target)}")
+        elif "@" in raw_target:
+            lines.append(f"🎯 <b>Destino:</b> {code(raw_target)}")
+        else:
+            lines.append(f"🎯 <b>Destino:</b> {esc(raw_target)}")
     if location:
-        lines.append(f"Local/Modelo: {location}")
+        lines.append(f"📍 <b>Local/Modelo:</b> <i>{esc(str(location))}</i>")
     if salary:
-        lines.append(f"Faixa: {salary}")
+        lines.append(f"💰 <b>Faixa:</b> {esc(str(salary))}")
     if score is not None:
-        lines.append(f"Score: {score}")
+        lines.append(f"📊 <b>Score:</b> <b>{esc(str(score))}</b>")
     if batch_id:
-        lines.append(f"Lote: {batch_id}")
+        lines.append(f"📦 <b>Lote:</b> {code(str(batch_id))}")
     if url:
-        lines.append(f"Link: {url}")
+        raw_url = str(url).strip()
+        if raw_url.startswith(("http://", "https://")):
+            lines.append(f"🔗 {link(raw_url, 'Abrir vaga')}")
+        else:
+            lines.append(f"🔗 <b>Link:</b> {esc(raw_url)}")
     if matches:
-        lines.append(f"Matches: {', '.join(str(m) for m in matches)}")
+        lines.append(f"✅ <b>Matches:</b> {esc(', '.join(str(m) for m in matches))}")
     if gaps:
-        lines.append(f"Gaps: {', '.join(str(g) for g in gaps)}")
+        lines.append(f"⚠️ <b>Gaps:</b> {esc(', '.join(str(g) for g in gaps))}")
     if alerts:
-        lines.append(f"Alertas: {', '.join(str(a) for a in alerts)}")
+        lines.append(f"🚨 <b>Alertas:</b> {esc(', '.join(str(a) for a in alerts))}")
     if cv_path:
-        lines.append(f"Currículo: {cv_path}")
+        lines.append(f"📄 <b>Currículo:</b> {code(str(cv_path))}")
     if cv_attachment_name:
-        lines.append(f"PDF anexo: {cv_attachment_name}")
+        lines.append(f"📎 {code(f'PDF anexo: {cv_attachment_name}')}")
     if draft_subject:
-        lines.append(f"Assunto: {draft_subject}")
+        lines.append(f"✉️ <b>Assunto:</b> {esc(str(draft_subject))}")
     if draft_body:
         lines.append("")
-        lines.append(f"Rascunho:\n{draft_body.strip()}")
+        lines.append(
+            f"<b>📝 Rascunho:</b>\n{quote_plain(str(draft_body).strip(), expandable=True)}"
+        )
     if github_comment_body:
         lines.append("")
-        lines.append(f"Comentário GitHub (ping):\n{str(github_comment_body).strip()}")
+        lines.append(
+            f"<b>💬 Comentário GitHub (ping):</b>\n"
+            f"{quote_plain(str(github_comment_body).strip(), expandable=True)}"
+        )
     if summary:
         lines.append("")
-        lines.append(str(summary).strip())
+        lines.append(esc(str(summary).strip()))
     if isinstance(payload, dict) and payload:
         for key in ("vaga_url", "url", "company", "empresa", "observacoes", "notes", "fit"):
             if payload.get(key):
                 val = str(payload[key]).strip()
                 if val and val not in (url, company, summary):
-                    lines.append(f"{key}: {val}")
+                    lines.append(f"<b>{esc(key)}:</b> {esc(val)}")
     if error_msg:
-        lines.append(f"Erro anterior: {error_msg}")
+        lines.append(f"<b>❌ Erro anterior:</b> {esc(str(error_msg))}")
     if created_at:
-        lines.append(f"Criada em: {created_at}")
+        lines.append(f"🕒 <b>Criada em:</b> <i>{esc(str(created_at))}</i>")
 
     return "\n".join(lines).strip()
 
@@ -199,23 +237,24 @@ class CommandRouter:
 
     def _help_text(self) -> str:
         return (
-            "Comandos disponíveis:\n"
-            "/status — Status do sistema, provedor e janela de notificação\n"
-            "/detalhes — Diagnóstico detalhado (ações, Gmail, offset, DLQ)\n"
-            "/funil [STATUS] — Consulta o funil no vagas.db (via mem.py)\n"
-            "/buscar — Busca vagas diretas no GitHub BR\n"
-            "/fila — Lista ações pendentes agrupadas por lote\n"
-            "/atualizar — Verifica novidades agora e drena notificações (ignora silêncio)\n"
-            "/email [dias] — Varredura imediata de e-mails no Gmail\n"
-            "/erros — Lista itens na Dead-Letter Queue (DLQ)\n"
-            "/reprocessar [id|todos] — Reprocessa mensagens da DLQ\n"
-            "\n"
-            "Ações em lote ou individuais:\n"
-            "VER <A1> — Ver detalhes completos e botões inline\n"
-            "SIM <A1|A1 A2|L1|TODAS> — Aprovar/disparar ação(ões)\n"
-            "PULAR <A1|A1 A2|L1|TODAS> — Pular ação(ões)\n"
-            "\n"
-            "Qualquer outra mensagem é encaminhada ao agente conectado."
+            "<b>🤖 Comandos disponíveis</b>\n\n"
+            "<b>📊 Monitoramento e Diagnóstico</b>\n"
+            "• <code>/status</code> — Status do sistema, provedor e janela de notificação\n"
+            "• <code>/detalhes</code> — Diagnóstico detalhado (ações, Gmail, offset, DLQ)\n"
+            "• <code>/funil</code> [STATUS] — Consulta o funil no vagas.db (via mem.py)\n\n"
+            "<b>🔍 Busca, E-mail e Fila</b>\n"
+            "• <code>/buscar</code> — Busca vagas diretas no GitHub BR\n"
+            "• <code>/email</code> [dias] — Varredura imediata de e-mails no Gmail\n"
+            "• <code>/fila</code> — Lista ações pendentes agrupadas por lote\n"
+            "• <code>/atualizar</code> — Verifica novidades agora e drena notificações (ignora silêncio)\n\n"
+            "<b>🛠 Manutenção (DLQ)</b>\n"
+            "• <code>/erros</code> — Lista itens na Dead-Letter Queue (DLQ)\n"
+            "• <code>/reprocessar</code> [id|todos] — Reprocessa mensagens da DLQ\n\n"
+            "<b>⚡ Ações em lote ou individuais</b>\n"
+            "• <code>VER A1</code> — Ver detalhes completos e botões inline\n"
+            "• <code>SIM L1</code> (ou <code>SIM A1</code>, <code>SIM A1 A2</code>, <code>SIM TODAS</code>) — Aprovar/disparar ação(ões)\n"
+            "• <code>PULAR L1</code> (ou <code>PULAR A1</code>, <code>PULAR A1 A2</code>, <code>PULAR TODAS</code>) — Pular ação(ões)\n\n"
+            f"{quote_plain('Qualquer outra mensagem vai direto para o agy no projeto.')}"
         )
 
     async def _handle_status(self) -> str:
@@ -233,19 +272,23 @@ class CommandRouter:
         seen_emails_count = stats_dict.get("seen_emails_count", 0)
         dlq_count = stats_dict.get("dlq_count", 0)
 
+        window = (
+            f"{self.settings.notify_window_start}-{self.settings.notify_window_end} "
+            f"({self.settings.notify_tz})"
+        )
         lines = [
-            "Status do Job Autopilot:",
-            f"- Provedor ativo: {self.settings.agent_provider}",
-            f"- Janela: {self.settings.notify_window_start}-{self.settings.notify_window_end} ({self.settings.notify_tz})",
-            f"- Limite diário: {self.settings.max_applications_per_day}",
-            f"- Último flush: {last_flush or 'nunca'}",
-            f"- Ações pendentes: {pending_actions}",
-            f"- Lotes: {batches_total}",
-            f"- Buffer de notificações: {buffered_notifications}",
-            f"- E-mails já triados: {seen_emails_count}",
-            f"- Erros na DLQ: {dlq_count}",
+            "<b>📊 Status do Job Autopilot:</b>",
+            f"• <b>Provedor ativo:</b> {code(str(self.settings.agent_provider))}",
+            f"• <b>Janela:</b> <i>{esc(window)}</i>",
+            f"• <b>Limite diário:</b> <b>{esc(str(self.settings.max_applications_per_day))}</b>",
+            f"• <b>Último flush:</b> <b>{esc(last_flush or 'nunca')}</b>",
+            f"• <b>Ações pendentes: {esc(str(pending_actions))}</b>",
+            f"• <b>Lotes:</b> <b>{esc(str(batches_total))}</b>",
+            f"• <b>Buffer de notificações:</b> <b>{esc(str(buffered_notifications))}</b>",
+            f"• <b>E-mails já triados: {esc(str(seen_emails_count))}</b>",
+            f"• <b>Erros na DLQ:</b> <b>{esc(str(dlq_count))}</b>",
             "",
-            "Use /detalhes para ver diagnósticos detalhados.",
+            f"Use {code('/detalhes')} para ver diagnósticos detalhados.",
         ]
         return "\n".join(lines)
 
@@ -265,31 +308,44 @@ class CommandRouter:
         dlq_items = await self.bus.list_dlq(limit=1000)
         total_dlq = dlq_count if isinstance(dlq_count, int) else len(dlq_items)
 
-        lines = ["Diagnóstico detalhado:"]
+        lines = ["<b>🔎 Diagnóstico detalhado:</b>"]
 
         lines.append("")
-        lines.append("Ações por status:")
+        lines.append("<b>Ações por status:</b>")
+        status_lines: list[str] = []
         if isinstance(actions_by_status, dict) and actions_by_status:
             for status_name, count in sorted(actions_by_status.items()):
-                lines.append(f"- {status_name}: {count}")
+                status_lines.append(
+                    f"• <b>{esc(str(status_name))}: {esc(str(count))}</b>"
+                )
         else:
-            lines.append("- nenhuma ação registrada")
+            status_lines.append("• nenhuma ação registrada")
+        lines.append(quote("\n".join(status_lines)))
 
         lines.append("")
-        lines.append("Pastas Gmail monitoradas:")
+        lines.append("<b>Pastas Gmail monitoradas:</b>")
+        gmail_lines: list[str] = []
         if isinstance(gmail_last_uids, dict) and gmail_last_uids:
             for folder, uid in sorted(gmail_last_uids.items()):
-                lines.append(f"- {folder}: último UID {uid}")
+                gmail_lines.append(
+                    f"• {code(f'{folder}: último UID {uid}')}"
+                )
         else:
-            lines.append("- nenhuma pasta sincronizada ainda")
+            gmail_lines.append("• nenhuma pasta sincronizada ainda")
+        lines.append(quote("\n".join(gmail_lines)))
 
         lines.append("")
-        lines.append("Estado do bridge:")
-        lines.append(f"- Telegram offset: {telegram_offset or 'não definido'}")
-        lines.append(f"- Último flush (last_flush_at): {last_flush or 'nunca'}")
+        lines.append("<b>Estado do bridge:</b>")
+        lines.append(
+            f"• <b>Telegram offset: {esc(telegram_offset or 'não definido')}</b>"
+        )
+        lines.append(
+            f"• <b>Último flush (last_flush_at):</b> {code(last_flush or 'nunca')}"
+        )
 
         lines.append("")
-        lines.append(f"Itens na DLQ ({total_dlq}):")
+        lines.append(f"<b>Itens na DLQ ({total_dlq}):</b>")
+        dlq_lines: list[str] = []
         if dlq_items:
             for idx, item in enumerate(dlq_items[-5:], start=1):
                 item_id = _get_field(
@@ -300,11 +356,13 @@ class CommandRouter:
                     item, "last_error", "error", "error_msg", default="erro desconhecido"
                 )
                 attempts = _get_field(item, "attempts", default=1)
-                lines.append(
-                    f"- [{str(item_id)[:8]}] {subj} (tentativas={attempts}): {err}"
+                dlq_lines.append(
+                    f"• [{code(str(item_id)[:8])}] <b>{esc(str(subj))}</b> "
+                    f"(tentativas={esc(str(attempts))}): {esc(str(err))}"
                 )
         else:
-            lines.append("- nenhum")
+            dlq_lines.append("• nenhum")
+        lines.append(quote("\n".join(dlq_lines)))
 
         return "\n".join(lines)
 
@@ -321,9 +379,9 @@ class CommandRouter:
                 cwd=str(self.settings.organizador_dir),
             )
         except FileNotFoundError:
-            return "Não foi possível executar `python3 mem.py funnel`."
+            return f"<b>❌ Erro:</b> não foi possível executar {code('python3 mem.py funnel')}."
         except OSError as exc:
-            return f"Erro ao abrir diretório do organizador: {exc}"
+            return f"<b>❌ Erro ao abrir diretório do organizador:</b> {esc(str(exc))}"
 
         try:
             stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=20)
@@ -333,61 +391,105 @@ class CommandRouter:
                 await proc.wait()
             except ProcessLookupError:
                 pass
-            return "Timeout executando `python3 mem.py funnel`."
+            return f"<b>⏱ Timeout</b> executando {code('python3 mem.py funnel')}."
 
         out = stdout_b.decode("utf-8", errors="replace").strip()
         err = stderr_b.decode("utf-8", errors="replace").strip()
         if proc.returncode != 0:
-            return f"Erro ao consultar funil: {err or out or f'exit {proc.returncode}'}"
-        return out or "Funil vazio."
+            detail = err or out or f"exit {proc.returncode}"
+            return f"<b>❌ Erro ao consultar funil:</b> {esc(detail)}"
+        if not out:
+            return "<b>🗂 Funil de Vagas:</b> vazio."
+
+        header = (
+            f"<b>🗂 Funil de Vagas ({esc(status_filter.strip().upper())}):</b>"
+            if status_filter
+            else "<b>🗂 Funil de Vagas:</b>"
+        )
+        formatted: list[str] = [header]
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            match = _FUNNEL_LINE_RE.match(line)
+            if not match:
+                formatted.append(esc(line))
+                continue
+            vaga_id, status_raw, empresa, titulo, modalidade, local = match.groups()
+            status_upper = status_raw.strip().upper()
+            icon = _FUNNEL_STATUS_ICONS.get(status_upper, "🔹")
+            formatted.append(
+                f"{icon} {code('#' + vaga_id)} [<b>{esc(status_upper)}</b>] "
+                f"<b>{esc(empresa)}</b> — {esc(titulo)} "
+                f"(<i>{esc(modalidade.strip())} | {esc(local.strip())}</i>)"
+            )
+        return "\n".join(formatted)
 
     async def _handle_fila(self) -> str:
         actions = await self.bus.list_actions(statuses=list(_ACTIVE_QUEUE_STATUSES))
         if not actions:
-            return "Fila vazia. Nenhuma ação pendente de aprovação ou lembrete."
+            return "<b>📋 Fila vazia.</b> Nenhuma ação pendente de aprovação ou lembrete."
 
         grouped: dict[str, list[Any]] = {}
         for action in actions:
             batch_key = _get_field(action, "batch_id", default="") or "Sem lote"
             grouped.setdefault(str(batch_key), []).append(action)
 
-        lines = [f"Fila pendente ({len(actions)}):"]
+        lines = [f"<b>📋 Fila pendente ({len(actions)}):</b>"]
         for batch_key, items in grouped.items():
             lines.append("")
-            lines.append(f"Lote {batch_key}:" if batch_key != "Sem lote" else "Sem lote:")
+            lines.append(
+                f"<b>📦 Lote {esc(batch_key)}:</b>"
+                if batch_key != "Sem lote"
+                else "<b>📦 Sem lote:</b>"
+            )
             for item in items:
-                lines.append(f"  {_format_action_line(item)}")
+                lines.append(_format_action_line(item))
         return "\n".join(lines)
 
     async def _handle_erros(self) -> str:
         dlq_items = await self.bus.list_dlq()
         if not dlq_items:
-            return "Nenhum erro na DLQ."
+            return "<b>✅ Nenhum erro na DLQ.</b>"
 
-        lines = [f"Itens na DLQ ({len(dlq_items)}):"]
+        lines = [f"<b>🚨 Itens na DLQ ({len(dlq_items)}):</b>"]
         for idx, item in enumerate(dlq_items, start=1):
-            item_id = _get_field(item, "event_id", "id", "seq", "msg_id", default=str(idx))
-            subj = _get_field(item, "original_subject", "subject", default="?")
-            err = _get_field(
-                item, "last_error", "error", "error_msg", default="erro desconhecido"
+            item_id = str(
+                _get_field(item, "event_id", "id", "seq", "msg_id", default=str(idx))
+            )
+            subj = str(_get_field(item, "original_subject", "subject", default="?"))
+            err = str(
+                _get_field(
+                    item, "last_error", "error", "error_msg", default="erro desconhecido"
+                )
             )
             attempts = _get_field(item, "attempts", default=1)
             lines.append(
-                f"- [E{idx} | {item_id[:8]}] {subj} (tentativas={attempts}): {err}"
+                f"• [{code(f'E{idx} | {item_id[:8]}')}] <b>{esc(subj)}</b> "
+                f"(tentativas={esc(str(attempts))}): {esc(err)}"
             )
         return "\n".join(lines)
 
     async def _handle_reprocessar(self, target: str | None) -> str:
         effective_target = (target or "todos").strip() or "todos"
+        target_html = code(effective_target)
         result = await self.bus.replay_dlq(effective_target)
         if isinstance(result, int):
-            return f"Reprocessamento DLQ ({effective_target}): {result} item(ns) reprocessado(s)."
+            return (
+                f"<b>♻️ Reprocessamento DLQ</b> ({target_html}): "
+                f"{result} item(ns) reprocessado(s)."
+            )
         if isinstance(result, dict):
-            summary = ", ".join(f"{k}={v}" for k, v in result.items())
-            return f"Reprocessamento DLQ ({effective_target}): {summary}"
+            summary = ", ".join(
+                f"{code(f'{k}={v}')}" for k, v in result.items()
+            )
+            return f"<b>♻️ Reprocessamento DLQ</b> ({target_html}): {summary}"
         if isinstance(result, list):
-            return f"Reprocessamento DLQ ({effective_target}): {len(result)} item(ns) reprocessado(s)."
-        return f"Reprocessamento DLQ ({effective_target}): {result}"
+            return (
+                f"<b>♻️ Reprocessamento DLQ</b> ({target_html}): "
+                f"{len(result)} item(ns) reprocessado(s)."
+            )
+        return f"<b>♻️ Reprocessamento DLQ</b> ({target_html}): {esc(str(result))}"
 
     @staticmethod
     def _accepts_kwarg(fn: Callable[..., Any], kwarg: str) -> bool:
@@ -403,8 +505,8 @@ class CommandRouter:
     async def _handle_email(self, days: int | None = None) -> str:
         if self.email_refresh_callback is None:
             return (
-                "Triagem de e-mail sob demanda não configurada "
-                "(GMAIL_USER / GMAIL_APP_PASSWORD ausentes)."
+                "<b>⚠️ Triagem de e-mail sob demanda não configurada</b> "
+                f"({code('GMAIL_USER')} / {code('GMAIL_APP_PASSWORD')} ausentes)."
             )
 
         try:
@@ -416,7 +518,7 @@ class CommandRouter:
             else:
                 result = await _maybe_await(self.email_refresh_callback)
         except Exception as exc:  # noqa: BLE001
-            return f"Erro ao executar triagem de e-mail: {exc}"
+            return f"<b>❌ Erro ao executar triagem de e-mail:</b> {esc(str(exc))}"
 
         if isinstance(result, dict):
             processed = result.get(
@@ -444,23 +546,25 @@ class CommandRouter:
                 ),
             )
             return (
-                "Triagem de e-mail concluída: "
-                f"processados={processed}, atualizações={updates}, lembretes={reminders}"
+                "<b>📧 Triagem de e-mail concluída:</b>\n"
+                f"• {code(f'processados={processed}')}\n"
+                f"• {code(f'atualizações={updates}')}\n"
+                f"• {code(f'lembretes={reminders}')}"
             )
         if isinstance(result, str) and result.strip():
-            return result.strip()
+            return esc(result.strip())
         if result is None:
-            return "Triagem de e-mail concluída."
-        return f"Triagem de e-mail concluída: {result}"
+            return "<b>📧 Triagem de e-mail concluída.</b>"
+        return f"<b>📧 Triagem de e-mail concluída:</b> {esc(str(result))}"
 
     async def _handle_buscar(self) -> str:
         if self.jobs_refresh_callback is None:
-            return "Busca automática de vagas não está conectada."
+            return "<b>⚠️ Busca automática de vagas não está conectada.</b>"
 
         try:
             result = await _maybe_await(self.jobs_refresh_callback)
         except Exception as exc:  # noqa: BLE001
-            return f"Erro ao executar busca de vagas: {exc}"
+            return f"<b>❌ Erro ao executar busca de vagas:</b> {esc(str(exc))}"
 
         if isinstance(result, dict):
             encontradas = result.get(
@@ -482,17 +586,17 @@ class CommandRouter:
                 result.get("below_score", result.get("low_score", 0)),
             )
             return (
-                "Busca de vagas concluída: "
-                f"encontradas={encontradas}, "
-                f"enfileiradas={enfileiradas}, "
-                f"bloqueadas_gate={bloqueadas_gate}, "
-                f"abaixo_score={abaixo_score}"
+                "<b>🔍 Busca de vagas concluída:</b>\n"
+                f"• {code(f'encontradas={encontradas}')}\n"
+                f"• {code(f'enfileiradas={enfileiradas}')}\n"
+                f"• {code(f'bloqueadas_gate={bloqueadas_gate}')}\n"
+                f"• {code(f'abaixo_score={abaixo_score}')}"
             )
         if isinstance(result, str) and result.strip():
-            return result.strip()
+            return esc(result.strip())
         if result is None:
-            return "Busca de vagas concluída."
-        return f"Busca de vagas concluída: {result}"
+            return "<b>🔍 Busca de vagas concluída.</b>"
+        return f"<b>🔍 Busca de vagas concluída:</b> {esc(str(result))}"
 
     async def _handle_atualizar(self) -> str:
         refresh_errors: list[str] = []
@@ -506,10 +610,10 @@ class CommandRouter:
         if not buffered:
             if refresh_errors:
                 return (
-                    "Nenhuma novidade no momento.\n"
-                    f"Avisos na atualização: {'; '.join(refresh_errors)}"
+                    "<i>Nenhuma novidade no momento.</i>\n"
+                    f"<b>⚠️ Avisos na atualização:</b> {esc('; '.join(refresh_errors))}"
                 )
-            return "Nenhuma novidade no momento."
+            return "<i>Nenhuma novidade no momento.</i>"
 
         action_ids = list(
             dict.fromkeys(
@@ -534,7 +638,8 @@ class CommandRouter:
 
         if refresh_errors:
             digest_text = (
-                f"{digest_text}\n\nAvisos na atualização: {'; '.join(refresh_errors)}"
+                f"{digest_text}\n\n"
+                f"<b>⚠️ Avisos na atualização:</b> {esc('; '.join(refresh_errors))}"
             )
         return digest_text
 
@@ -579,11 +684,15 @@ class CommandRouter:
         if self.dispatch_callback is not None:
             try:
                 res = await _maybe_await(self.dispatch_callback, action)
-                detail = f" ({res})" if isinstance(res, str) and res.strip() else ""
-                return f"- {sid}: despachada{detail}"
+                detail = (
+                    f" ({esc(res.strip())})"
+                    if isinstance(res, str) and res.strip()
+                    else ""
+                )
+                return f"• {esc(sid)}: despachada{detail}"
             except Exception as exc:  # noqa: BLE001
                 await self.bus.update_action_status(sid, "FAILED", error_msg=str(exc))
-                return f"- {sid}: erro ao despachar ({exc})"
+                return f"• {esc(sid)}: erro ao despachar ({esc(str(exc))})"
 
         await self.bus.update_action_status(sid, "APPROVED")
         await self.bus.publish(
@@ -593,35 +702,41 @@ class CommandRouter:
                 "batch_id": _get_field(action, "batch_id", default=None),
             },
         )
-        return f"- {sid}: aprovada e enviada para fila de disparo"
+        return f"• {esc(sid)}: aprovada e enviada para fila de disparo"
 
     async def _handle_sim(self, raw_args: str) -> str:
         if not raw_args.strip():
-            return "Informe o alvo: ex. SIM A1, SIM A1 A2, SIM L1 ou SIM TODAS."
+            return (
+                f"Informe o alvo: ex. {code('SIM A1')}, {code('SIM A1 A2')}, "
+                f"{code('SIM L1')} ou {code('SIM TODAS')}."
+            )
 
         targets = await self._resolve_targets(raw_args)
         if not targets:
-            return f"Nenhuma ação encontrada para: {raw_args.strip()}"
+            return f"Nenhuma ação encontrada para: {code(raw_args.strip())}"
 
         results: list[str] = []
         for action in targets:
             results.append(await self._approve_action(action))
-        return "Resultado:\n" + "\n".join(results)
+        return "<b>✅ Resultado:</b>\n" + "\n".join(results)
 
     async def _handle_pular(self, raw_args: str) -> str:
         if not raw_args.strip():
-            return "Informe o alvo: ex. PULAR A1, PULAR A1 A2, PULAR L1 ou PULAR TODAS."
+            return (
+                f"Informe o alvo: ex. {code('PULAR A1')}, {code('PULAR A1 A2')}, "
+                f"{code('PULAR L1')} ou {code('PULAR TODAS')}."
+            )
 
         targets = await self._resolve_targets(raw_args)
         if not targets:
-            return f"Nenhuma ação encontrada para: {raw_args.strip()}"
+            return f"Nenhuma ação encontrada para: {code(raw_args.strip())}"
 
         skipped_ids: list[str] = []
         for action in targets:
             sid = str(_get_field(action, "short_id", default="")).strip()
             await self.bus.update_action_status(sid, "SKIPPED")
             skipped_ids.append(sid)
-        return f"Ações puladas (SKIPPED): {', '.join(skipped_ids)}"
+        return f"<b>⏭ Ações puladas (SKIPPED):</b> {code(', '.join(skipped_ids))}"
 
     async def _handle_ver(
         self, short_id: str
@@ -629,7 +744,7 @@ class CommandRouter:
         sid = short_id.strip().upper()
         action = await self.bus.get_action(sid)
         if action is None:
-            return (f"Ação {sid} não encontrada.", None)
+            return (f"Ação <b>{esc(sid)}</b> não encontrada.", None)
 
         details = _format_action_details(action)
         markup = {
@@ -654,10 +769,16 @@ class CommandRouter:
             )
 
         if reply.error and not reply.text:
-            return f"Erro ao consultar agente: {reply.error}"
+            return f"<b>❌ Erro ao consultar agente:</b> {esc(reply.error)}"
         if reply.error and reply.text:
-            return f"{reply.text}\n\n[Aviso do provedor: {reply.error}]"
-        return reply.text or "(Agente retornou resposta vazia)"
+            converted = markdown_to_telegram_html(reply.text)
+            return (
+                f"{converted}\n\n"
+                f"<i>⚠️ [Aviso do provedor: {esc(reply.error)}]</i>"
+            )
+        if reply.text:
+            return markdown_to_telegram_html(reply.text)
+        return "<i>(Agente retornou resposta vazia)</i>"
 
     async def handle_message(
         self, chat_id: str | int, text: str
@@ -689,7 +810,10 @@ class CommandRouter:
             days: int | None = None
             if raw_days:
                 if not raw_days.isdigit() or int(raw_days) < 1:
-                    return ("Uso: /email [dias] (ex.: /email 7).", None)
+                    return (
+                        f"Uso: {code('/email [dias]')} (ex.: {code('/email 7')}).",
+                        None,
+                    )
                 days = int(raw_days)
             return (await self._handle_email(days=days), None)
         if lower == "/buscar":
@@ -730,26 +854,26 @@ class CommandRouter:
         op = op.strip().lower()
         target = raw_target.strip().upper()
         if not sep or not target:
-            return ("Callback inválido", f"Dados de callback inválidos: {data!r}")
+            return ("Callback inválido", f"Dados de callback inválidos: {code(repr(data))}")
 
         if op == "view":
             action = await self.bus.get_action(target)
             if action is None:
-                return (f"{target} não encontrada", f"Ação {target} não encontrada.")
+                return (f"{target} não encontrada", f"Ação <b>{esc(target)}</b> não encontrada.")
             return (f"Detalhes {target}", _format_action_details(action))
 
         if op == "skip":
             action = await self.bus.get_action(target)
             if action is None:
-                return (f"{target} não encontrada", f"Ação {target} não encontrada.")
+                return (f"{target} não encontrada", f"Ação <b>{esc(target)}</b> não encontrada.")
             await self.bus.update_action_status(target, "SKIPPED")
-            return (f"{target} pulada", f"Ação {target} marcada como SKIPPED.")
+            return (f"{target} pulada", f"Ação <b>{esc(target)}</b> marcada como {code('SKIPPED')}.")
 
         if op == "approve":
             action = await self.bus.get_action(target)
             if action is None:
-                return (f"{target} não encontrada", f"Ação {target} não encontrada.")
+                return (f"{target} não encontrada", f"Ação <b>{esc(target)}</b> não encontrada.")
             summary = await self._approve_action(action)
             return (f"{target} processada", summary)
 
-        return ("Ação desconhecida", f"Callback não suportado: {data}")
+        return ("Ação desconhecida", f"Callback não suportado: {code(data)}")

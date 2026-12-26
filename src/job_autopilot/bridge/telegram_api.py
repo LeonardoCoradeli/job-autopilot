@@ -145,7 +145,15 @@ class TelegramClient:
                 payload["parse_mode"] = parse_mode
             if reply_markup is not None and idx == last_idx:
                 payload["reply_markup"] = reply_markup
-            res = await self._request("sendMessage", payload)
+            try:
+                res = await self._request("sendMessage", payload)
+            except TelegramError as exc:
+                if parse_mode and "can't parse entities" in str(exc).lower():
+                    fallback_payload = dict(payload)
+                    fallback_payload.pop("parse_mode", None)
+                    res = await self._request("sendMessage", fallback_payload)
+                else:
+                    raise
             responses.append(dict(res or {}))
         return responses
 

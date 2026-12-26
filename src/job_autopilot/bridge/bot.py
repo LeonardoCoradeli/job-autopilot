@@ -13,6 +13,7 @@ from typing import Any
 
 from job_autopilot.agent.provider import build_agent_provider
 from job_autopilot.bridge.digest import flush_digest
+from job_autopilot.bridge.formatting import esc
 from job_autopilot.bridge.router import CommandRouter
 from job_autopilot.bridge.telegram_api import TelegramClient, TelegramError
 from job_autopilot.config import Settings
@@ -182,6 +183,25 @@ def _supports_kwarg(fn: Any, kwarg: str) -> bool:
     )
 
 
+async def _send_html(
+    tg: TelegramClient,
+    chat_id: str | int,
+    text: str,
+    *,
+    reply_markup: dict[str, Any] | None = None,
+    include_reply_markup: bool = False,
+) -> Any:
+    """Envia mensagem com parse_mode='HTML' quando suportado pelo cliente."""
+    send_kwargs: dict[str, Any] = {}
+    if (include_reply_markup or reply_markup is not None) and _supports_kwarg(
+        tg.send_message, "reply_markup"
+    ):
+        send_kwargs["reply_markup"] = reply_markup
+    if _supports_kwarg(tg.send_message, "parse_mode"):
+        send_kwargs["parse_mode"] = "HTML"
+    return await tg.send_message(chat_id, text, **send_kwargs)
+
+
 async def _handle_update(
     update: dict[str, Any],
     router: CommandRouter,
@@ -201,11 +221,17 @@ async def _handle_update(
                 lower == "/atualizar" or "atualiz" in lower or "novidad" in lower
             )
             if lower.startswith("/email"):
-                await tg.send_message(chat_id, "Verificando e-mails no Gmail...")
+                await _send_html(
+                    tg, chat_id, "<i>⏳ Verificando e-mails no Gmail...</i>"
+                )
             elif lower == "/buscar":
-                await tg.send_message(chat_id, "Buscando vagas diretas no GitHub BR...")
+                await _send_html(
+                    tg, chat_id, "<i>🔍 Buscando vagas diretas no GitHub BR...</i>"
+                )
             elif is_refresh_cmd:
-                await tg.send_message(chat_id, "Verificando atualizações...")
+                await _send_html(
+                    tg, chat_id, "<i>🔄 Verificando atualizações...</i>"
+                )
 
             typing_stop = asyncio.Event()
             typing_task = asyncio.create_task(_typing_loop(tg, chat_id, typing_stop))
@@ -213,7 +239,7 @@ async def _handle_update(
                 reply_text, reply_markup = await router.handle_message(chat_id, text)
             except Exception as exc:
                 logger.exception("Erro ao processar mensagem de %s", chat_id)
-                reply_text = f"Erro ao processar comando: {exc}"
+                reply_text = f"<b>❌ Erro ao processar comando:</b> {esc(str(exc))}"
                 reply_markup = None
             finally:
                 typing_stop.set()
@@ -224,11 +250,13 @@ async def _handle_update(
                     pass
 
             if reply_text:
-                parse_mode = "HTML" if ("<b>" in reply_text and is_refresh_cmd) else None
-                send_kwargs: dict[str, Any] = {"reply_markup": reply_markup}
-                if _supports_kwarg(tg.send_message, "parse_mode"):
-                    send_kwargs["parse_mode"] = parse_mode
-                await tg.send_message(chat_id, reply_text, **send_kwargs)
+                await _send_html(
+                    tg,
+                    chat_id,
+                    reply_text,
+                    reply_markup=reply_markup,
+                    include_reply_markup=True,
+                )
             logger.info("Resposta enviada para %s", chat_id)
         return
 
@@ -245,7 +273,7 @@ async def _handle_update(
             toast, reply_text = await router.handle_callback(chat_id, data)
             await tg.answer_callback_query(cb_id, text=toast)
             if reply_text:
-                await tg.send_message(chat_id, reply_text)
+                await _send_html(tg, chat_id, reply_text)
 
 
 async def run_bot(settings: Settings) -> None:

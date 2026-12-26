@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import unittest
 from datetime import datetime
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 from job_autopilot.agent.provider import AgentProvider, AgentReply
 from job_autopilot.bridge import (
     CommandRouter,
+    TelegramClient,
+    TelegramError,
     flush_digest,
     is_within_notify_window,
     split_message,
 )
+from job_autopilot.bridge.formatting import markdown_to_telegram_html
 from job_autopilot.config import Settings
 from job_autopilot.messaging import (
     BUCKET_STATE,
@@ -522,6 +525,154 @@ class TestCommandRouter(unittest.IsolatedAsyncioTestCase):
                 ("E sobre a primeira delas?", "conv-xyz-1"),
             ],
         )
+
+
+class TestFormatting(unittest.TestCase):
+    def test_markdown_to_telegram_html_elements_and_escapes(self) -> None:
+        src = (
+            "**negrito** e __italico__ e *italico* com seen_email e vagas_db\n"
+            "~~tachado~~ e ||spoiler|| e `cmd`\n"
+            "```python\n"
+            "print(1)\n"
+            "```\n"
+            "[Site](https://example.com)\n"
+            "> citação\n"
+            "<script>alert(1)</script>"
+        )
+        rendered = markdown_to_telegram_html(src)
+
+        self.assertIn("<b>negrito</b>", rendered)
+        self.assertIn("<i>italico</i>", rendered)
+        self.assertEqual(rendered.count("<i>italico</i>"), 2)
+        self.assertIn("seen_email", rendered)
+        self.assertIn("vagas_db", rendered)
+        self.assertNotIn("<i>email</i>", rendered)
+        self.assertIn("<s>tachado</s>", rendered)
+        self.assertIn("<tg-spoiler>spoiler</tg-spoiler>", rendered)
+        self.assertIn("<code>cmd</code>", rendered)
+        self.assertIn('<pre><code class="language-python">print(1)</code></pre>', rendered)
+        self.assertIn('<a href="https://example.com">Site</a>', rendered)
+        self.assertIn("<blockquote>citação</blockquote>", rendered)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", rendered)
+        self.assertNotIn("<script>", rendered)
+
+    def test_markdown_to_telegram_html_preserves_snake_case_and_multiline_quote(self) -> None:
+        src = "Campos: seen_email_id, vagas_db_path e __destaque__\n> linha 1\n> linha 2"
+        rendered = markdown_to_telegram_html(src)
+        self.assertIn("seen_email_id", rendered)
+        self.assertIn("vagas_db_path", rendered)
+        self.assertIn("<i>destaque</i>", rendered)
+        self.assertIn("<blockquote>linha 1\nlinha 2</blockquote>", rendered)
+
+
+class TestTelegramClientFallback(unittest.IsolatedAsyncioTestCase):
+    async def test_send_message_falls_back_to_plain_text_on_entity_parse_error(self) -> None:
+        client = TelegramClient(token="fake-token")
+        mock_request = AsyncMock(
+            side_effect=[
+                TelegramError("Bad Request: can't parse entities"),
+                {"message_id": 77, "text": "Mensagem"},
+            ]
+        )
+        with patch.object(client, "_request", mock_request):
+            result = await client.send_message("1001", "<b>Quebrado", parse_mode="HTML")
+
+        self.assertEqual(result, [{"message_id": 77, "text": "Mensagem"}])
+        self.assertEqual(mock_request.await_count, 2)
+
+        first_call = mock_request.await_args_list[0]
+        second_call = mock_request.await_args_list[1]
+        self.assertEqual(first_call.args[0], "sendMessage")
+        self.assertEqual(first_call.args[1]["parse_mode"], "HTML")
+        self.assertEqual(second_call.args[0], "sendMessage")
+        self.assertNotIn("parse_mode", second_call.args[1])
+        self.assertEqual(second_call.args[1]["text"], "<b>Quebrado")
+
+    async def test_send_message_propagates_non_entity_telegram_error(self) -> None:
+        client = TelegramClient(token="fake-token")
+        mock_request = AsyncMock(side_effect=TelegramError("Unauthorized"))
+        with (
+            patch.object(client, "_request", mock_request),
+            self.assertRaises(TelegramError),
+        ):
+            await client.send_message("1001", "<b>Oi</b>", parse_mode="HTML")
+
+
+class TestRouterHtmlFormatting(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.bus = InMemoryEventBus()
+        await self.bus.connect()
+        await self.bus.ensure_topology()
+        self.settings = Settings(
+            telegram_bot_token="fake-token",
+            telegram_chat_id="1001",
+            telegram_notify_chat_id="-100999",
+            notify_window_start="13:00",
+            notify_window_end="22:00",
+            notify_tz="America/Sao_Paulo",
+        )
+        self.agent = FakeAgent()
+        self.router = CommandRouter(self.bus, self.settings, self.agent)
+
+    async def test_funil_formats_icons_code_and_bold_company(self) -> None:
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate = AsyncMock(
+            return_value=(
+                (
+                    "#136 [PROPOSTA] GNX / EMBRASERV — Auxiliar Operacional "
+                    "(PRESENCIAL | Prudente)\n"
+                ).encode(),
+                b"",
+            )
+        )
+        with patch(
+            "job_autopilot.bridge.router.asyncio.create_subprocess_exec",
+            AsyncMock(return_value=proc),
+        ):
+            txt, markup = await self.router.handle_message("1001", "/funil")
+
+        self.assertIsNone(markup)
+        self.assertIn("🟢", txt)
+        self.assertIn("<code>#136</code>", txt)
+        self.assertIn("<b>GNX / EMBRASERV</b>", txt)
+
+    async def test_ver_a1_renders_expandable_blockquotes_and_link(self) -> None:
+        await self.bus.add_pending_action(
+            PendingAction(
+                short_id="",
+                source="github",
+                channel="gh",
+                target="backend-br/vagas#1",
+                company="Empresa Teste",
+                title="Dev Backend",
+                url="https://github.com/backend-br/vagas/issues/1",
+                draft_body="Olá recrutador,\nsegue meu currículo.",
+                github_comment_body="Candidatura enviada por e-mail!",
+            )
+        )
+
+        txt, markup = await self.router.handle_message("1001", "VER A1")
+        self.assertIsNotNone(markup)
+        self.assertIn("<blockquote expandable>", txt)
+        self.assertIn('<a href="https://github.com/backend-br/vagas/issues/1">', txt)
+        self.assertIn("Olá recrutador,", txt)
+        self.assertIn("Candidatura enviada por e-mail!", txt)
+
+    async def test_free_chat_converts_markdown_to_telegram_html(self) -> None:
+        agent = FakeAgent(
+            replies=[
+                AgentReply(
+                    text="**Resumo** e `seen_email`",
+                    conversation_id="conv-md-1",
+                )
+            ]
+        )
+        router = CommandRouter(self.bus, self.settings, agent)
+
+        txt, markup = await router.handle_message("1001", "Me dá um resumo")
+        self.assertIsNone(markup)
+        self.assertEqual(txt, "<b>Resumo</b> e <code>seen_email</code>")
 
 
 if __name__ == "__main__":
