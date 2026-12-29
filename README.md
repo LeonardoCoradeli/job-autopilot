@@ -95,12 +95,13 @@ flowchart LR
 | `/atualizar` *(ou linguagem natural)* | Dispara análise, triagem (incluindo varredura do Gmail quando configurado) e drena imediatamente as notificações em buffer via `AgentProvider` / callbacks. |
 | `/buscar` *(opcional: queries)* | Executa busca imediata nos repositórios GitHub BR (`backend-br/vagas`, `frontendbr/vagas`, `react-brasil/vagas`, `dotnetdevbr/vagas`), aplica gates determinísticos + match e enfileira oportunidades compatíveis (`A1..An`). |
 | `/email [dias]` | Executa varredura imediata de e-mails no Gmail (`IMAP`) sob demanda (opcionalmente informando a janela em dias, ex.: `/email 7`), retornando resumo de processados, atualizações e lembretes (requer `GMAIL_USER` e `GMAIL_APP_PASSWORD`). |
+| `/testar [A1]` *(ou `testar [A1]`)* | Envia um e-mail de teste com o PDF anexado para o seu próprio Gmail (sem contatar recrutadores, sem comentar no GitHub e sem gravar no `vagas.db`). Com `A1`, usa os dados e a prévia do comentário da ação `A1`. |
 | `/erros` | Lista os itens encaminhados para a Dead-Letter Queue (`VAGAS_DLQ`) com motivo da falha, contagem de tentativas e ID de rastreamento. |
 | `/reprocessar` | Reenfileira mensagens da `VAGAS_DLQ` de volta para o stream principal (`VAGAS_EVENTS`) para nova tentativa de processamento. |
-| `/detalhes <A1>` *(ou `VER A1`)* | Mostra os detalhes completos da ação `A1`: empresa, vaga, score/matches/gaps, alertas, canal de envio, PDF renomeado selecionado, rascunho de e-mail ou comentário de ping no GitHub e botões inline. |
-| `SIM A1 A2` | Aprova individualmente as ações `A1` e `A2` e publica os eventos de despacho (`vagas.dispatch.requested`). |
-| `SIM L1` | Aprova todas as ações agrupadas no lote `L1` de uma só vez. |
-| `SIM TODAS` | Aprova todas as ações pendentes da fila atual em lote. |
+| `/detalhes <A1>` *(ou `VER A1`)* | Mostra os detalhes completos da ação `A1`: empresa, vaga, score/matches/gaps, alertas, canal de envio, PDF renomeado selecionado, rascunho de e-mail ou comentário de ping no GitHub e botões inline (`Aprovar`, `Pular`, `🧪 Testar`). |
+| `SIM A1 A2` | Aprova individualmente as ações `A1` e `A2` e executa o disparo real (`ApplicationDispatcher` via SMTP com PDF anexo, comentário no GitHub via `gh` e registro no `vagas.db` após confirmação). |
+| `SIM L1` | Aprova e dispara todas as ações agrupadas no lote `L1` de uma só vez. |
+| `SIM TODAS` | Aprova e dispara todas as ações pendentes da fila atual em lote. |
 | `PULAR ...` | Descarta uma ou mais ações/lotes (ex.: `PULAR A3`, `PULAR L2`), marcando o estado no KV para não reaparecerem no próximo digest. |
 
 ---
@@ -184,6 +185,9 @@ make jobs-dry-run
 
 # Busca pontual GitHub BR publicando no NATS JetStream:
 make run-jobs
+
+# Envio de teste do Dispatcher para o próprio Gmail (sem gravar no vagas.db):
+make test-dispatch
 ```
 
 Para manter o container NATS JetStream no Podman (`job-autopilot-nats.service`), o bot Telegram, o worker Gmail e o timer diário de busca (09h e 18h) rodando em segundo plano no boot mesmo após encerrar a sessão SSH/desktop:
@@ -249,8 +253,8 @@ Abstrair a inteligência atrás de uma interface única (`AgentProvider`) permit
   - Cliente Bun `GitHubBrClient` + pipeline `JobsPipeline` (`job_autopilot.jobs.pipeline`) para coletar vagas de `backend-br/vagas`, `frontendbr/vagas`, `react-brasil/vagas` e `dotnetdevbr/vagas` com deduplicação contra `seen_jobs.json` e ações no NATS.
   - Aplicação automática de *gates* determinísticos (localização, idioma, CNH e alertas de stack), match via `mem.py match --json`, seleção e renomeação do PDF do currículo em `data/cvs/` e geração de rascunhos para e-mail ou ping/comentário no GitHub (`github_comment`).
   - Integração com `/buscar`, `/detalhes` (`VER A1`), timer `systemd --user` (`09:00` e `18:00`) e targets `make run-jobs` / `make jobs-dry-run`.
-- [ ] **Fase 4 — Disparo Automatizado (`SMTP` / `gh`)**
-  - Consumidores de `vagas.dispatch.requested` para envio de candidaturas aprovadas via e-mail (SMTP com currículo em anexo) ou comentário/issue via `gh` CLI, registrando no funil somente após confirmação bem-sucedida.
+- [x] **Fase 4 — Disparo Automatizado (`SMTP` / `gh`)**
+  - `ApplicationDispatcher` (`job_autopilot.dispatch.dispatcher`) integrado ao `CommandRouter` e ao bot Telegram (`SIM` / botões inline e `/testar [A1]`) para envio real via SMTP com currículo PDF em anexo, comentário/ping na issue via `gh` CLI e registro no `vagas.db` somente após confirmação bem-sucedida, além de target `make test-dispatch`.
 
 ---
 

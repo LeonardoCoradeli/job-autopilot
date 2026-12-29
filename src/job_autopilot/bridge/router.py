@@ -255,6 +255,8 @@ class CommandRouter:
         agent: AgentProvider,
         tg: TelegramClient | None = None,
         dispatch_callback: Callable[[PendingAction], Awaitable[Any] | Any] | None = None,
+        test_dispatch_callback: Callable[[PendingAction | None], Awaitable[Any] | Any]
+        | None = None,
         refresh_callbacks: Sequence[Callable[[], Awaitable[Any] | Any]] | None = None,
         email_refresh_callback: Callable[..., Awaitable[Any] | Any] | None = None,
         jobs_refresh_callback: Callable[[], Awaitable[Any] | Any] | None = None,
@@ -264,6 +266,7 @@ class CommandRouter:
         self.agent = agent
         self.tg = tg
         self.dispatch_callback = dispatch_callback
+        self.test_dispatch_callback = test_dispatch_callback
         self.refresh_callbacks = list(refresh_callbacks or [])
         self.email_refresh_callback = email_refresh_callback
         self.jobs_refresh_callback = jobs_refresh_callback
@@ -285,6 +288,7 @@ class CommandRouter:
             "<b>🔍 Busca, E-mail e Fila</b>\n"
             "• <code>/buscar</code> — Busca vagas diretas no GitHub BR\n"
             "• <code>/email</code> [dias] — Varredura imediata de e-mails no Gmail\n"
+            "• <code>/testar [A1]</code> — envia e-mail de teste com PDF para você\n"
             "• <code>/fila</code> — Lista ações pendentes agrupadas por lote\n"
             "• <code>/atualizar</code> — Verifica novidades agora e drena notificações (ignora silêncio)\n\n"
             "<b>🛠 Manutenção (DLQ)</b>\n"
@@ -742,6 +746,40 @@ class CommandRouter:
         if self.dispatch_callback is not None:
             try:
                 res = await _maybe_await(self.dispatch_callback, action)
+                if hasattr(res, "ok"):
+                    if not res.ok:
+                        err = (
+                            getattr(res, "error", None)
+                            or getattr(res, "message", None)
+                            or "falha desconhecida"
+                        )
+                        return f"• {esc(sid)}: erro ao despachar ({esc(str(err))})"
+
+                    parts: list[str] = []
+                    email_sent_to = getattr(res, "email_sent_to", None)
+                    if email_sent_to:
+                        parts.append(f"e-mail para {code(str(email_sent_to))}")
+                    attachment_name = getattr(res, "attachment_name", None)
+                    if attachment_name:
+                        parts.append(f"PDF {code(str(attachment_name))}")
+                    github_comment_url = getattr(res, "github_comment_url", None)
+                    github_commented = getattr(res, "github_commented", None) or getattr(
+                        res, "github_comment_posted", None
+                    )
+                    if github_comment_url:
+                        parts.append(link(str(github_comment_url), "comentário GitHub"))
+                    elif github_commented:
+                        parts.append("comentou no GitHub")
+                    vaga_db_id = getattr(res, "vaga_db_id", None)
+                    if vaga_db_id is not None and str(vaga_db_id).strip():
+                        parts.append(f"vagas.db {code(f'#{vaga_db_id}')}")
+
+                    message = getattr(res, "message", None)
+                    if not parts and message:
+                        parts.append(esc(str(message).strip()))
+                    detail = f" ({', '.join(parts)})" if parts else ""
+                    return f"• {esc(sid)}: despachada{detail}"
+
                 detail = (
                     f" ({esc(res.strip())})"
                     if isinstance(res, str) and res.strip()
@@ -796,6 +834,61 @@ class CommandRouter:
             skipped_ids.append(sid)
         return f"<b>⏭ Ações puladas (SKIPPED):</b> {code(', '.join(skipped_ids))}"
 
+    async def _handle_testar(self, short_id: str | None = None) -> str:
+        if self.test_dispatch_callback is None:
+            return (
+                "<b>⚠️ Envio de teste não configurado</b> "
+                f"({code('GMAIL_USER')} / {code('GMAIL_APP_PASSWORD')} ausentes)."
+            )
+
+        action: PendingAction | None = None
+        if short_id and short_id.strip():
+            sid = short_id.strip().upper()
+            action = await self.bus.get_action(sid)
+            if action is None:
+                return f"Ação <b>{esc(sid)}</b> não encontrada."
+
+        try:
+            res = await _maybe_await(self.test_dispatch_callback, action)
+        except Exception as exc:  # noqa: BLE001
+            return f"<b>❌ Erro ao enviar e-mail de teste:</b> {esc(str(exc))}"
+
+        ok = bool(_get_field(res, "ok", default=False))
+        if not ok:
+            err = _get_field(res, "error", "message", default="falha desconhecida")
+            return f"<b>❌ Falha no envio de teste:</b> {esc(str(err))}"
+
+        email_sent_to = str(
+            _get_field(
+                res,
+                "email_sent_to",
+                "to",
+                default=self.settings.gmail_user or "",
+            )
+        ).strip()
+        subject = str(_get_field(res, "subject", default="")).strip()
+        attachment_name = str(_get_field(res, "attachment_name", default="")).strip()
+        preview = str(
+            _get_field(res, "github_comment_preview", default="")
+        ).strip()
+
+        lines = ["🧪 <b>E-mail de teste enviado!</b>"]
+        if email_sent_to:
+            lines.append(f"• <b>Para:</b> {code(email_sent_to)}")
+        if subject:
+            lines.append(f"• <b>Assunto:</b> <i>{esc(subject)}</i>")
+        if attachment_name:
+            lines.append(f"• <b>PDF anexado:</b> {code(attachment_name)}")
+        if preview:
+            lines.append("")
+            lines.append("<b>Prévia do comentário GitHub (não postado):</b>")
+            lines.append(quote_plain(preview, expandable=True))
+        lines.append("")
+        lines.append(
+            "<i>Nenhum recrutador foi contatado e nada foi gravado no vagas.db.</i>"
+        )
+        return "\n".join(lines)
+
     async def _handle_ver(
         self, short_id: str
     ) -> tuple[str, dict[str, Any] | None]:
@@ -810,7 +903,10 @@ class CommandRouter:
                 [
                     {"text": f"Aprovar {sid}", "callback_data": f"approve:{sid}"},
                     {"text": f"Pular {sid}", "callback_data": f"skip:{sid}"},
-                ]
+                ],
+                [
+                    {"text": f"🧪 Testar {sid}", "callback_data": f"test:{sid}"},
+                ],
             ]
         }
         return (details, markup)
@@ -876,6 +972,11 @@ class CommandRouter:
             return (await self._handle_email(days=days), None)
         if lower == "/buscar":
             return (await self._handle_buscar(), None)
+        testar_match = re.match(
+            r"^/?testar(?:\s+(\S+))?$", raw, flags=re.IGNORECASE
+        )
+        if testar_match:
+            return (await self._handle_testar(testar_match.group(1)), None)
         if lower == "/atualizar" or normalized in _NATURAL_REFRESH_PHRASES:
             return (await self._handle_atualizar(), None)
 
@@ -933,5 +1034,9 @@ class CommandRouter:
                 return (f"{target} não encontrada", f"Ação <b>{esc(target)}</b> não encontrada.")
             summary = await self._approve_action(action)
             return (f"{target} processada", summary)
+
+        if op == "test":
+            msg = await self._handle_testar(target)
+            return (f"Teste {target}", msg)
 
         return ("Ação desconhecida", f"Callback não suportado: {code(data)}")

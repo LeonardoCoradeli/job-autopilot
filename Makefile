@@ -1,7 +1,7 @@
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python3)
 RUFF ?= $(if $(wildcard .venv/bin/ruff),.venv/bin/ruff,ruff)
 
-.PHONY: sync up-nats down-nats test lint discover run-bot run-gmail gmail-dry-run run-jobs jobs-dry-run
+.PHONY: sync up-nats down-nats test lint discover run-bot run-gmail gmail-dry-run run-jobs jobs-dry-run test-dispatch
 
 sync:
 	uv sync --extra dev
@@ -35,3 +35,6 @@ run-jobs:
 
 jobs-dry-run:
 	PYTHONPATH=src $(PYTHON) -m job_autopilot.jobs.pipeline --once --dry-run
+
+test-dispatch:
+	PYTHONPATH=src $(PYTHON) -m job_autopilot.dispatch.dispatcher --test-self

@@ -19,6 +19,10 @@ def _default_bun_bin() -> str:
     return shutil.which("bun") or "/home/coradeli/.local/share/mise/installs/bun/latest/bin/bun"
 
 
+def _default_gh_bin() -> str:
+    return shutil.which("gh") or "/usr/bin/gh"
+
+
 def _parse_float(raw: str | None, default: float) -> float:
     if raw is None or raw.strip() == "":
         return default
@@ -118,6 +122,10 @@ class Settings:
     min_match_score: float = 55.0
     jobs_search_limit: int = 15
     bun_bin: str = field(default_factory=_default_bun_bin)
+    gmail_smtp_server: str = "smtp.gmail.com"
+    gmail_smtp_port: int = 465
+    gh_bin: str = field(default_factory=_default_gh_bin)
+    dispatch_dry_run: bool = False
 
     def __post_init__(self) -> None:
         if not self.telegram_notify_chat_id and self.telegram_chat_id:
@@ -177,6 +185,7 @@ class Settings:
             else _DEFAULT_CURRICULO_DIR
         )
         bun_bin = get("BUN_BIN") or _default_bun_bin()
+        gh_bin = get("GH_BIN") or _default_gh_bin()
 
         return cls(
             project_dir=project_dir,
@@ -213,4 +222,8 @@ class Settings:
             min_match_score=_parse_float(get("MIN_MATCH_SCORE"), 55.0),
             jobs_search_limit=_parse_int(get("JOBS_SEARCH_LIMIT"), 15),
             bun_bin=bun_bin,
+            gmail_smtp_server=get("GMAIL_SMTP_SERVER", "smtp.gmail.com") or "smtp.gmail.com",
+            gmail_smtp_port=_parse_int(get("GMAIL_SMTP_PORT"), 465),
+            gh_bin=gh_bin,
+            dispatch_dry_run=_parse_bool(get("DISPATCH_DRY_RUN"), False),
         )

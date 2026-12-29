@@ -28,6 +28,7 @@ BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "funil", "description": "Consulta vagas no vagas.db"},
     {"command": "buscar", "description": "Busca vagas diretas no GitHub BR"},
     {"command": "email", "description": "Varredura imediata de e-mails"},
+    {"command": "testar", "description": "Envia e-mail de teste com PDF para você"},
     {"command": "atualizar", "description": "Entrega novidades e buffer agora"},
     {"command": "fila", "description": "Lista vagas pendentes e lotes"},
     {"command": "erros", "description": "Lista itens na Dead-Letter Queue"},
@@ -228,6 +229,19 @@ async def _handle_update(
                 await _send_html(
                     tg, chat_id, "<i>🔍 Buscando vagas diretas no GitHub BR...</i>"
                 )
+            elif (
+                lower.startswith(("/testar", "testar "))
+                or lower == "testar"
+            ):
+                await _send_html(
+                    tg,
+                    chat_id,
+                    "<i>🧪 Enviando e-mail de teste para seu Gmail...</i>",
+                )
+            elif lower.startswith("sim "):
+                await _send_html(
+                    tg, chat_id, "<i>📤 Processando envio de candidatura(s)...</i>"
+                )
             elif is_refresh_cmd:
                 await _send_html(
                     tg, chat_id, "<i>🔄 Verificando atualizações...</i>"
@@ -294,6 +308,8 @@ async def run_bot(settings: Settings) -> None:
 
     email_refresh_callback: Callable[..., Awaitable[dict[str, Any]]] | None = None
     jobs_refresh_callback: Callable[[], Awaitable[dict[str, Any]]] | None = None
+    dispatch_callback: Callable[[Any], Awaitable[Any]] | None = None
+    test_dispatch_callback: Callable[[Any], Awaitable[Any]] | None = None
     refresh_callbacks: list[Callable[..., Awaitable[dict[str, Any]]]] = []
     if settings.gmail_user.strip() and settings.gmail_app_password.strip():
         from job_autopilot.email.worker import GmailWatcher
@@ -306,6 +322,16 @@ async def run_bot(settings: Settings) -> None:
 
         email_refresh_callback = _check_gmail
         refresh_callbacks.append(_check_gmail)
+
+        try:
+            from job_autopilot.dispatch.dispatcher import ApplicationDispatcher
+        except ImportError:
+            ApplicationDispatcher = None  # type: ignore[assignment,misc]
+
+        if ApplicationDispatcher is not None:
+            dispatcher = ApplicationDispatcher(bus, settings)
+            dispatch_callback = dispatcher.dispatch_action
+            test_dispatch_callback = dispatcher.send_test_to_self
 
     try:
         from job_autopilot.jobs.pipeline import JobsPipeline
@@ -325,6 +351,8 @@ async def run_bot(settings: Settings) -> None:
         settings,
         agent,
         tg=tg,
+        dispatch_callback=dispatch_callback,
+        test_dispatch_callback=test_dispatch_callback,
         refresh_callbacks=refresh_callbacks,
         email_refresh_callback=email_refresh_callback,
         jobs_refresh_callback=jobs_refresh_callback,
